@@ -44,7 +44,7 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
         Metric::Network => p.network,
         Metric::Battery | Metric::BatteryPower => p.battery,
-        Metric::BoardFan | Metric::Uptime => p.muted,
+        Metric::BoardFan | Metric::Uptime | Metric::ScreenTimeout => p.muted,
     }
 }
 
@@ -1063,7 +1063,7 @@ impl Desktop {
         self.publish_monitor_state();
     }
 
-    fn update_desk_monitor(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::frontend) fn update_desk_monitor(&mut self, cx: &mut Context<Self>) {
         let desktop = self.held.settings.desktop_monitor.clone();
         let wanted = desktop.shown();
         if !wanted {
@@ -1211,7 +1211,7 @@ impl Desktop {
         self.publish_monitor_state();
     }
 
-    fn refresh_taskbar_monitor(&mut self) {
+    pub(in crate::frontend) fn refresh_taskbar_monitor(&mut self) {
         let taskbar = &self.held.settings.taskbar_monitor;
         if !taskbar.enabled {
             // Averages start again once it shows again.

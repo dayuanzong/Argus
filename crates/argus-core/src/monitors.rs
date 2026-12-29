@@ -91,12 +91,14 @@ pub enum Metric {
     BatteryPower,
     /// Time since Windows started.
     Uptime,
+    /// Toggle Windows display timeout (`argus_core::custom_widgets`).
+    ScreenTimeout,
 }
 
 impl Metric {
     /// Every metric, in the order the components page offers them and the
     /// monitors show them: by device.
-    pub const ALL: [Metric; 24] = [
+    pub const ALL: [Metric; 25] = [
         Metric::Cpu,
         Metric::CpuTemperature,
         Metric::CpuClock,
@@ -121,6 +123,7 @@ impl Metric {
         Metric::Battery,
         Metric::BatteryPower,
         Metric::Uptime,
+        Metric::ScreenTimeout,
     ];
 
     /// The metric reads one device of several when given one: a GPU, a

@@ -129,6 +129,9 @@ pub(crate) enum Action {
     /// The monitor being moved changed, or stopped being moved
     /// (`adjusted`).
     Adjust = 9,
+    /// Left click hit an interactive custom taskbar widget rather than toggling
+    /// the main window.
+    CustomClick = 10,
 }
 
 impl Action {
@@ -143,6 +146,7 @@ impl Action {
             7 => Action::Cut,
             8 => Action::Reach,
             9 => Action::Adjust,
+            10 => Action::CustomClick,
             _ => return None,
         })
     }
@@ -214,6 +218,12 @@ static LIT: Mutex<Option<Glow>> = Mutex::new(None);
 /// it may go on beside the next monitor's, whose state it must neither
 /// change nor clear (`Shared::publish`).
 static NEWEST: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+static CLICKED_CUSTOM: Mutex<Option<String>> = Mutex::new(None);
+
+/// Returns and clears the key of the custom taskbar widget last clicked.
+pub(crate) fn take_clicked_custom() -> Option<String> {
+    CLICKED_CUSTOM.lock().unwrap().take()
+}
 
 /// Clears what a monitor says of itself in the statics above.
 fn clear_published() {
@@ -832,7 +842,8 @@ unsafe extern "system" fn window_procedure(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            with_worker(|worker| worker.released());
+            let at = point(l);
+            with_worker(|worker| worker.released_at(at));
             // Whatever ended meanwhile, the pointer goes free with the
             // button: held on, every later click on the taskbar would come
             // here.
@@ -2038,10 +2049,18 @@ impl Worker {
     /// counting the readings cut. Nothing does while the cards are turned
     /// off.
     fn lit(&self) -> Option<Glow> {
-        if !self.hover || !self.shared.state.lock().unwrap().look.card {
+        if !self.hover {
             return None;
         }
         let target = self.under.as_ref()?;
+        if let Target::Reading(key) = target
+            && argus_core::custom_widgets::parse_interactive_target(key).is_some()
+        {
+            return self.layout.lit(target);
+        }
+        if !self.shared.state.lock().unwrap().look.card {
+            return None;
+        }
         if let Target::Reading(key) = target
             && Device::of_reading(key).is_none()
         {
@@ -2225,10 +2244,21 @@ impl Worker {
     /// unless it began while the monitor was being moved; the monitor being
     /// moved is let go.
     fn released(&mut self) {
+        self.released_at([-1, -1]);
+    }
+
+    fn released_at(&mut self, at: [i32; 2]) {
         let pressed = std::mem::take(&mut self.pressed_adjusting);
         if self.adjusting.is_some() {
             self.let_go();
         } else if !pressed {
+            if let Some(Target::Reading(key)) = self.layout.at(at[0], at[1])
+                && argus_core::custom_widgets::parse_interactive_target(key).is_some()
+            {
+                *CLICKED_CUSTOM.lock().unwrap() = Some(key.clone());
+                self.ask(Action::CustomClick);
+                return;
+            }
             self.ask(Action::Toggle);
         }
     }

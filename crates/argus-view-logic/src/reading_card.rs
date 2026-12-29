@@ -46,7 +46,11 @@ impl Device {
             Metric::Npu => Self::Npu,
             Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => Self::Disk,
             Metric::Network => Self::Network,
-            Metric::BoardFan | Metric::Battery | Metric::BatteryPower | Metric::Uptime => {
+            Metric::BoardFan
+            | Metric::Battery
+            | Metric::BatteryPower
+            | Metric::Uptime
+            | Metric::ScreenTimeout => {
                 return None;
             }
         })

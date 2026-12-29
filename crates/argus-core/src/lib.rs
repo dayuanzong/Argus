@@ -12,6 +12,7 @@ pub(crate) mod bounded_worker;
 pub mod collector;
 pub mod command_line;
 pub mod connections;
+pub mod custom_widgets;
 #[cfg(windows)]
 mod cpu;
 mod cycles;

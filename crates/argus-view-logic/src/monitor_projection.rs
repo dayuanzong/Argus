@@ -133,6 +133,7 @@ pub fn metric_key(metric: Metric) -> &'static str {
         Metric::Battery => "battery",
         Metric::BatteryPower => "batteryPower",
         Metric::Uptime => "uptime",
+        Metric::ScreenTimeout => "screenTimeout",
     }
 }
 
@@ -576,7 +577,12 @@ pub const KINDS: [(&str, &[Metric]); 8] = [
     ("board", &[Metric::BoardFan]),
     (
         "other",
-        &[Metric::Battery, Metric::BatteryPower, Metric::Uptime],
+        &[
+            Metric::Battery,
+            Metric::BatteryPower,
+            Metric::Uptime,
+            Metric::ScreenTimeout,
+        ],
     ),
 ];
 
@@ -1335,6 +1341,14 @@ pub fn gauges_with_disk_details(
                     shown.parts[0].value = seconds;
                     shown
                 }
+                Metric::ScreenTimeout => single(
+                    system.map(|_| argus_core::custom_widgets::screen_timeout_text()),
+                    "88m".into(),
+                    None,
+                    false,
+                    None,
+                    None,
+                ),
             };
             let bounds = Bounds::of(metric, thresholds, shown.built_in);
             let value = shown
@@ -1475,7 +1489,7 @@ pub fn gauges_with_disk_details(
                 Metric::BatteryPower => hardware
                     .is_some_and(|h| !h.batteries.is_empty())
                     .then(|| Trend::one(SeriesKey::TotalsBatteryPower, Scale::Span)),
-                Metric::Uptime => None,
+                Metric::Uptime | Metric::ScreenTimeout => None,
             };
             let pair = match metric {
                 Metric::Disk => Some([
@@ -1996,7 +2010,7 @@ pub fn tone(metric: Metric) -> TaskbarTone {
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => TaskbarTone::Disk,
         Metric::Network => TaskbarTone::Network,
         Metric::Battery | Metric::BatteryPower => TaskbarTone::Battery,
-        Metric::BoardFan | Metric::Uptime => TaskbarTone::Plain,
+        Metric::BoardFan | Metric::Uptime | Metric::ScreenTimeout => TaskbarTone::Plain,
     }
 }
 
@@ -2402,6 +2416,7 @@ fn family(metric: Metric) -> u8 {
         Metric::BoardFan => 5,
         Metric::Battery | Metric::BatteryPower => 6,
         Metric::Uptime => 7,
+        Metric::ScreenTimeout => 9,
         metric => match device_kind(metric) {
             Some("gpu") => 2,
             Some("npu") => 8,
@@ -3858,7 +3873,12 @@ mod tests {
         );
         assert_eq!(
             kinds[0].metrics,
-            [Metric::Uptime, Metric::Battery, Metric::BatteryPower]
+            [
+                Metric::Uptime,
+                Metric::Battery,
+                Metric::BatteryPower,
+                Metric::ScreenTimeout
+            ]
         );
         assert_eq!(
             kinds[1].metrics,
@@ -3886,11 +3906,21 @@ mod tests {
         let other = with_metrics(&order, &[Metric::Battery]);
         assert_eq!(
             arranged(&other)[0].metrics,
-            [Metric::Uptime, Metric::Battery, Metric::BatteryPower]
+            [
+                Metric::Uptime,
+                Metric::Battery,
+                Metric::BatteryPower,
+                Metric::ScreenTimeout
+            ]
         );
         assert_eq!(
             arranged(&with_metrics(&order, &[Metric::Battery, Metric::Uptime]))[0].metrics,
-            [Metric::Battery, Metric::Uptime, Metric::BatteryPower]
+            [
+                Metric::Battery,
+                Metric::Uptime,
+                Metric::BatteryPower,
+                Metric::ScreenTimeout
+            ]
         );
     }
 

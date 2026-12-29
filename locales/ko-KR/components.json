@@ -195,6 +195,11 @@
       "short": "가동",
       "option": "가동 시간"
     },
+    "screenTimeout": {
+      "name": "Screen timeout",
+      "short": "Screen",
+      "option": "Screen timeout"
+    },
     "read": "R",
     "write": "W",
     "onDevice": "{device} {metric}",

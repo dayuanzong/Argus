@@ -134,6 +134,7 @@ fn plain(metric: Metric) -> bool {
             | Metric::Network
             | Metric::Battery
             | Metric::Uptime
+            | Metric::ScreenTimeout
     )
 }
 
@@ -192,6 +193,7 @@ fn titles(gauges: &[Gauge]) -> (String, String) {
     let name = text(&format!("components.metric.{}.name", metric_key(named)));
     let short = match metric {
         Metric::Uptime => text("components.metric.uptime.short"),
+        Metric::ScreenTimeout => text("components.metric.screenTimeout.short"),
         _ => device_brief(first),
     };
     (name, short)

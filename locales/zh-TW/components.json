@@ -195,6 +195,11 @@
       "short": "運作",
       "option": "運作時間"
     },
+    "screenTimeout": {
+      "name": "螢幕關閉時間",
+      "short": "息屏",
+      "option": "螢幕關閉時間"
+    },
     "read": "讀",
     "write": "寫",
     "onDevice": "{device} {metric}",

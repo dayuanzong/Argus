@@ -295,6 +295,11 @@ fn taskbar_action(app: &Host, action: taskbar::Action) {
         taskbar::Action::Cut => app.emit(HostEvent::TaskbarCut),
         taskbar::Action::Reach => app.emit(HostEvent::TaskbarReach),
         taskbar::Action::Adjust => app.emit(HostEvent::TaskbarAdjust),
+        taskbar::Action::CustomClick => {
+            if let Some(key) = taskbar::take_clicked_custom() {
+                app.emit(HostEvent::CustomWidgetClicked(key));
+            }
+        }
     }
 }
 

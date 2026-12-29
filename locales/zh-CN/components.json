@@ -195,6 +195,11 @@
       "short": "运行",
       "option": "正常运行时间"
     },
+    "screenTimeout": {
+      "name": "屏幕关闭时间",
+      "short": "息屏",
+      "option": "屏幕关闭时间"
+    },
     "read": "读",
     "write": "写",
     "onDevice": "{device} {metric}",

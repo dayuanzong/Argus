@@ -598,6 +598,12 @@ impl Desktop {
                 HostEvent::TaskbarReach => changed = true,
                 // The strip over the monitor being moved follows it.
                 HostEvent::TaskbarAdjust => self.taskbar_adjusted(window, cx),
+                HostEvent::CustomWidgetClicked(key) => {
+                    if argus_core::custom_widgets::handle_widget_key_click(&key) {
+                        self.refresh_taskbar_monitor();
+                        self.update_desk_monitor(cx);
+                    }
+                }
                 HostEvent::TrayWarm { soon } => self.schedule_tray_warm(soon, window, cx),
                 HostEvent::FilesDropped(paths) => {
                     changed = true;

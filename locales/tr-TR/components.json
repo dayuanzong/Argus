@@ -195,6 +195,11 @@
       "short": "Süre",
       "option": "Çalışma süresi"
     },
+    "screenTimeout": {
+      "name": "Screen timeout",
+      "short": "Screen",
+      "option": "Screen timeout"
+    },
     "read": "O",
     "write": "Y",
     "onDevice": "{device} {metric}",

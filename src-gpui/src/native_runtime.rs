@@ -180,6 +180,8 @@ pub enum HostEvent {
     /// The taskbar monitor being moved along the taskbar changed, or
     /// stopped being moved (`shell::taskbar_adjusted`).
     TaskbarAdjust,
+    /// A registered interactive custom taskbar widget was left-clicked.
+    CustomWidgetClicked(String),
     FilesDropped(Vec<String>),
     TaskManagerReady,
     WindowPicked(WindowPickOutcome),
@@ -219,6 +221,7 @@ impl HostEvent {
             Self::TaskbarCut => "argus-taskbar-cut",
             Self::TaskbarReach => "argus-taskbar-reach",
             Self::TaskbarAdjust => "argus-taskbar-adjust",
+            Self::CustomWidgetClicked(_) => "argus-custom-widget-clicked",
             Self::FilesDropped(_) => "argus-files-dropped",
             Self::TaskManagerReady => "argus-taskmgr-ready",
             Self::WindowPicked(_) => "argus-window-picked",

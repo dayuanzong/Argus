@@ -195,6 +195,11 @@
       "short": "Время",
       "option": "Время работы"
     },
+    "screenTimeout": {
+      "name": "Screen timeout",
+      "short": "Screen",
+      "option": "Screen timeout"
+    },
     "read": "Ч",
     "write": "З",
     "onDevice": "{device} {metric}",

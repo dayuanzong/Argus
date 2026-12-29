@@ -195,6 +195,11 @@
       "short": "Activo",
       "option": "Tiempo activo"
     },
+    "screenTimeout": {
+      "name": "Screen timeout",
+      "short": "Screen",
+      "option": "Screen timeout"
+    },
     "read": "L",
     "write": "E",
     "onDevice": "{device} {metric}",

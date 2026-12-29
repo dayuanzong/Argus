@@ -195,6 +195,11 @@
       "short": "Zeit",
       "option": "Betriebszeit"
     },
+    "screenTimeout": {
+      "name": "Screen timeout",
+      "short": "Screen",
+      "option": "Screen timeout"
+    },
     "read": "L",
     "write": "S",
     "onDevice": "{device} {metric}",

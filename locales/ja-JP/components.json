@@ -195,6 +195,11 @@
       "short": "稼働",
       "option": "稼働時間"
     },
+    "screenTimeout": {
+      "name": "Screen timeout",
+      "short": "Screen",
+      "option": "Screen timeout"
+    },
     "read": "読",
     "write": "書",
     "onDevice": "{device} {metric}",

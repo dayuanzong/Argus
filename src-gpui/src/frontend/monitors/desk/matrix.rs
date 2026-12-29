@@ -63,7 +63,7 @@ impl Columns {
     fn leading(&self, block: &Block) -> f32 {
         if block.main.len() > 1 {
             self.pair
-        } else if lone_uptime(block) {
+        } else if lone_uptime(block) || block.metric == Metric::ScreenTimeout {
             0.
         } else {
             self.single
@@ -171,7 +171,7 @@ fn columns(
         let room = whole_pixels(leading(block, window, cx).1, scale);
         if block.main.len() > 1 {
             columns.pair = columns.pair.max(room);
-        } else if lone_uptime(block) {
+        } else if lone_uptime(block) || block.metric == Metric::ScreenTimeout {
             columns.width = columns.width.max(room);
         } else {
             columns.single = columns.single.max(room);
