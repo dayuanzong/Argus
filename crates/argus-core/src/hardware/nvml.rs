@@ -23,6 +23,9 @@ use windows::core::{PCSTR, s, w};
 mod compute;
 mod details;
 mod slowdown;
+mod tcc;
+pub use tcc::NvmlProcessSample;
+pub(crate) use tcc::synthetic_id_from_uuid;
 pub(super) use details::Throughput;
 
 type Device = *mut c_void;
@@ -70,6 +73,7 @@ pub(crate) struct Nvml {
     power_limit: Option<Query>,
     details: details::Queries,
     compute: compute::Queries,
+    tcc: tcc::ComputeQueries,
     utilization: Option<UtilizationQuery>,
     temperature: Option<TemperatureQuery>,
     fan_count: Option<Query>,
@@ -162,6 +166,7 @@ impl Nvml {
                 power_limit,
                 details: details::Queries::load(module),
                 compute: compute::Queries::load(module),
+                tcc: tcc::ComputeQueries::load(module),
                 utilization,
                 temperature,
                 fan_count,
@@ -476,6 +481,7 @@ mod tests {
             power_limit: Some(unavailable),
             details: Default::default(),
             compute: compute::Queries::fake(compute::fakes::samples, compute::fakes::graphics),
+            tcc: Default::default(),
             utilization: Some(sample),
             temperature: Some(celsius),
             fan_count: Some(fans),

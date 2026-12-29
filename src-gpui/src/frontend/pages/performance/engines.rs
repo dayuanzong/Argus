@@ -1107,7 +1107,17 @@ impl Desktop {
                     level = dx.feature_level.as_str()
                 )
             })
-            .unwrap_or_else(missing);
+            .unwrap_or_else(|| {
+                if info
+                    .id
+                    .parse::<u64>()
+                    .is_ok_and(|id| (id & (1u64 << 63)) != 0)
+                {
+                    "NVIDIA TCC (Compute)".to_owned()
+                } else {
+                    missing()
+                }
+            });
         rows.push((label("performance.gpu.directXVersion"), plain(direct_x)));
         if let Some(limit) = gpu.board_power_limit.map(f64::from).filter(|v| *v != 0.) {
             rows.push((

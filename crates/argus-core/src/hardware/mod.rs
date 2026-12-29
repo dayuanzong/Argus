@@ -57,6 +57,8 @@ pub use kernel_sensors::{
 #[cfg(windows)]
 pub use memory::memory_info;
 pub use memory::{MemoryInfo, MemorySensors, MemorySlot, MemoryTemperature, MemoryTiming};
+#[cfg(windows)]
+pub use nvml::NvmlProcessSample;
 pub use net::{NicInfo, NicStats};
 pub use npu::{NpuInfo, NpuStats};
 pub use sensors::{CpuIdle, CpuPower, MeterPowerOrigin};
@@ -229,6 +231,12 @@ impl HardwareTracker {
         let mut adapters = self.gpus.adapters();
         adapters.npus = self.npus.luids();
         adapters
+    }
+    pub(crate) fn nvml_process_usage(&mut self) -> Vec<(u64, Vec<NvmlProcessSample>)> {
+        if crate::standby::active().is_none() {
+            return Vec::new();
+        }
+        self.gpus.collect_nvml_processes()
     }
     pub(crate) fn gpu_needs_refresh(&self) -> bool {
         self.gpus.needs_refresh() || self.npus.changed

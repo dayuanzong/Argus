@@ -333,8 +333,11 @@ impl DirectXProbe {
 
 #[cfg(windows)]
 struct Adapter {
-    handle: u32,
+    handle: Option<u32>,
     luid: LUID,
+    id_u64: u64,
+    compute_only: bool,
+    nvml_proc_last_ts: u64,
     info: Arc<GpuInfo>,
     direct_x: DirectXProbe,
     memory: GpuMemoryLayout,
@@ -448,7 +451,7 @@ impl GpuTracker {
     pub(crate) fn node_engine(&self, luid: u64, node: u32) -> Option<usize> {
         self.adapters
             .iter()
-            .find(|a| (((a.luid.HighPart as u32 as u64) << 32) | a.luid.LowPart as u64) == luid)?
+            .find(|a| a.id_u64 == luid)?
             .node_engine
             .get(node as usize)
             .copied()
@@ -462,7 +465,7 @@ impl GpuTracker {
             listed: self
                 .adapters
                 .iter()
-                .map(|a| (luid_key(a.luid), a.memory))
+                .map(|a| (a.id_u64, a.memory))
                 .collect(),
             ignored: self.ignored.clone(),
             npus: HashSet::new(),
@@ -520,28 +523,42 @@ impl GpuTracker {
             return;
         };
         let previous = std::mem::take(&mut self.adapters);
-        let prev_luids: Vec<u64> = previous.iter().map(|a| luid_key(a.luid)).collect();
+        let prev_luids: Vec<u64> = previous.iter().map(|a| a.id_u64).collect();
         let nvidia = found.iter().filter(|a| a.nvidia).map(|a| luid_key(a.luid));
         let block_nvml =
             !self.nvml_blocked && (!nvml_allowed(&found) || nvidia_arrived(&prev_luids, nvidia));
-        // Drop adapters whose kernel handle stopped answering (e.g. same-LUID TDR)
-        // before reconcile so fresh handles from `found` replace them cleanly.
-        let mut live_previous = Vec::with_capacity(previous.len());
+        // Drop WDDM adapters whose kernel handle stopped answering (e.g. same-LUID TDR)
+        // before reconcile so fresh handles from `found` replace them cleanly; compute-only
+        // adapters are reconciled against NVML separately below.
+        let mut live_wddm = Vec::with_capacity(previous.len());
+        let mut kept_compute = Vec::new();
         let mut had_dead = false;
         for adapter in previous {
-            if adapter.failed_samples >= 2 {
+            if adapter.compute_only {
+                kept_compute.push(adapter);
+            } else if adapter.failed_samples >= 2 {
                 had_dead = true;
-                close(adapter.handle, adapter.luid);
+                if let Some(handle) = adapter.handle {
+                    close(handle, adapter.luid);
+                }
             } else {
-                live_previous.push(adapter);
+                live_wddm.push(adapter);
             }
         }
-        let (adapters, closed) = reconcile(live_previous, found, |a| luid_key(a.luid));
+        let (mut adapters, closed) = reconcile(live_wddm, found, |a| a.id_u64);
         for adapter in closed {
-            close(adapter.handle, adapter.luid);
+            if let Some(handle) = adapter.handle {
+                close(handle, adapter.luid);
+            }
         }
+        adapters.extend(kept_compute);
         self.adapters = adapters;
-        let next_luids: Vec<u64> = self.adapters.iter().map(|a| luid_key(a.luid)).collect();
+        if self.nvml.is_some() && !block_nvml {
+            self.sync_compute_adapters();
+        } else if block_nvml {
+            self.adapters.retain(|a| !a.compute_only);
+        }
+        let next_luids: Vec<u64> = self.adapters.iter().map(|a| a.id_u64).collect();
         let changed = prev_luids != next_luids;
         let listed: HashSet<u64> = next_luids.into_iter().collect();
         ignored.extend(unknown.iter().filter(|luid| !listed.contains(luid)));
@@ -589,8 +606,135 @@ impl GpuTracker {
     #[cfg(test)]
     pub(crate) fn forget(&mut self) {
         for adapter in std::mem::take(&mut self.adapters) {
-            close(adapter.handle, adapter.luid);
+            if let Some(handle) = adapter.handle {
+                close(handle, adapter.luid);
+            }
         }
+    }
+
+    /// Returns NVML PCI locations not owned by any WDDM adapter, in stable ascending order.
+    fn unclaimed_compute_pcis(wddm_pcis: &HashSet<Pci>, nvml_pcis: &[Pci]) -> Vec<Pci> {
+        let mut pcis: Vec<Pci> = nvml_pcis
+            .iter()
+            .copied()
+            .filter(|pci| !wddm_pcis.contains(pci))
+            .collect();
+        pcis.sort_unstable();
+        pcis
+    }
+
+    /// Discovers NVML GPUs not claimed by any WDDM adapter (such as TCC-mode Tesla boards)
+    /// and matches them strictly by PCI bus address + hardware UUID, independent of slot order.
+    fn sync_compute_adapters(&mut self) {
+        let Some(nvml) = self.nvml.as_ref() else {
+            return;
+        };
+        let wddm_pcis: HashSet<Pci> = self
+            .adapters
+            .iter()
+            .filter(|a| !a.compute_only)
+            .filter_map(|a| a.pci)
+            .collect();
+        let nvml_compute_pcis = Self::unclaimed_compute_pcis(&wddm_pcis, &nvml.all_pci_addresses());
+
+        let active_compute: HashSet<Pci> = nvml_compute_pcis.iter().copied().collect();
+        self.adapters
+            .retain(|a| !a.compute_only || a.pci.is_some_and(|p| active_compute.contains(&p)));
+
+        for pci in nvml_compute_pcis {
+            if self
+                .adapters
+                .iter()
+                .any(|a| a.compute_only && a.pci == Some(pci))
+            {
+                continue;
+            }
+            let Some(meta) = nvml.compute_device_meta(pci.0, pci.1, pci.2) else {
+                continue;
+            };
+            let id_u64 = super::nvml::synthetic_id_from_uuid(&meta.uuid, |candidate| {
+                self.adapters.iter().any(|a| a.id_u64 == candidate)
+            });
+            log::info!(
+                target: "argus::gpu",
+                "nvml compute gpu discovered; model=\"{}\"; pci={:02x}:{:02x}.{}; tcc={}; vram_mb={}; uuid={}",
+                meta.name,
+                pci.0,
+                pci.1,
+                pci.2,
+                meta.is_tcc,
+                meta.total_memory >> 20,
+                meta.uuid
+            );
+            let engines = vec![
+                "Compute".to_owned(),
+                "Memory Controller".to_owned(),
+                "Video Encode".to_owned(),
+                "Video Decode".to_owned(),
+            ];
+            self.adapters.push(Adapter {
+                handle: None,
+                luid: LUID::default(),
+                id_u64,
+                compute_only: true,
+                nvml_proc_last_ts: 0,
+                info: Arc::new(GpuInfo {
+                    history_id: Some(format!("nvml-{}", meta.uuid)),
+                    id: id_u64.to_string(),
+                    name: meta.name,
+                    reported_name: None,
+                    dedicated_total: meta.total_memory,
+                    shared_total: 0,
+                    engines,
+                    temperature_max: meta.temp_shutdown,
+                    intel_integrated: false,
+                    driver_version: meta.driver_version,
+                    driver_date: None,
+                    direct_x: None,
+                }),
+                direct_x: DirectXProbe::Done,
+                memory: GpuMemoryLayout::Discrete,
+                node_engine: vec![0, 1, 2, 3],
+                prev_running: Vec::new(),
+                segments: 0,
+                perf_query: Retry::default(),
+                node_perf_query: Retry::default(),
+                node_3d: None,
+                pci: Some(pci),
+                nvidia: true,
+                device: None,
+                gate: power::Gate::new(false),
+                throughput: Default::default(),
+                kept: DriverReadings::default(),
+                vendor: VendorSlot::default(),
+                clock_max_mhz: meta.max_clock_mhz,
+                driver_busy: false,
+                failed_samples: 0,
+                has_fan: Some(false),
+                fan_count_query: Retry::default(),
+            });
+        }
+    }
+
+    /// Reads per-process memory and utilization on NVML compute-only (TCC) GPUs.
+    pub(crate) fn collect_nvml_processes(
+        &mut self,
+    ) -> Vec<(u64, Vec<super::nvml::NvmlProcessSample>)> {
+        let Some(nvml) = self.nvml.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for a in &mut self.adapters {
+            if !a.compute_only {
+                continue;
+            }
+            let Some((bus, dev, func)) = a.pci else {
+                continue;
+            };
+            let procs = nvml.compute_processes(bus, dev, func, &mut a.nvml_proc_last_ts);
+            out.push((a.id_u64, procs));
+        }
+        out
     }
 
     pub(crate) fn sample(&mut self, busy_luids: super::BusyGpuSet<'_>) -> Vec<GpuStats> {
@@ -602,6 +746,19 @@ impl GpuTracker {
         self.last = Some(now);
         self.compute.clear();
         let mut any_dead = false;
+
+        if self.vendor_telemetry && !self.nvml_blocked {
+            if std::mem::take(&mut self.nvml_due) {
+                self.nvml = Nvml::load();
+                self.nvml_refresh_due = false;
+                self.sync_compute_adapters();
+            } else if std::mem::take(&mut self.nvml_refresh_due)
+                && let Some(nvml) = &mut self.nvml
+            {
+                nvml.refresh();
+                self.sync_compute_adapters();
+            }
+        }
 
         // The graphics kernel's own statistics first: they show whether an
         // adapter is in use, which decides whether its driver is asked.
@@ -633,6 +790,9 @@ impl GpuTracker {
                     integrated_sensors: None,
                     low_power: false,
                 };
+                if a.compute_only {
+                    return (stats, Access::Read);
+                }
                 let mut any_ok = false;
                 for (node, prev) in a.prev_running.iter_mut().enumerate() {
                     let running = node_running_time("gpu.node-statistics", a.luid, node as u32);
@@ -649,7 +809,7 @@ impl GpuTracker {
                     q.Anonymous.QuerySegment.SegmentId = seg;
                     if startup_native(
                         "gpu.segment-statistics",
-                        luid_key(a.luid),
+                        a.id_u64,
                         seg,
                         || unsafe { D3DKMTQueryStatistics(&raw mut q) }.0,
                     ) < 0
@@ -673,7 +833,7 @@ impl GpuTracker {
                     a.failed_samples = 0;
                 }
 
-                let busy = a.driver_busy || busy_luids.contains(luid_key(a.luid));
+                let busy = a.driver_busy || busy_luids.contains(a.id_u64);
                 let access = a
                     .gate
                     .sample(a.device.as_ref(), stats.util > 0.0, busy, now);
@@ -738,26 +898,19 @@ impl GpuTracker {
                 }
                 Access::Read => {
                     let mut rpm = None;
-                    if let Some(perf) = a.perf_query.query(now, || {
-                        let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
-                        query_info(a.handle, KMTQAITYPE_ADAPTERPERFDATA, &mut perf).then_some(perf)
-                    }) {
+                    if let Some(handle) = a.handle
+                        && let Some(perf) = a.perf_query.query(now, || {
+                            let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
+                            query_info(handle, KMTQAITYPE_ADAPTERPERFDATA, &mut perf)
+                                .then_some(perf)
+                        })
+                    {
                         stats.temperature = adapter_temperature(perf.Temperature);
                         rpm = Some(perf.FanRPM);
                         stats.power = (perf.Power > 0).then_some(perf.Power as f32 / 10.0);
                         stats.memory_clock_mhz = mhz(perf.MemoryFrequency);
                     }
                     a.driver_busy = false;
-                    if a.nvidia {
-                        if std::mem::take(&mut self.nvml_due) {
-                            self.nvml = Nvml::load();
-                            self.nvml_refresh_due = false;
-                        } else if std::mem::take(&mut self.nvml_refresh_due)
-                            && let Some(nvml) = &mut self.nvml
-                        {
-                            nvml.refresh();
-                        }
-                    }
                     if let (Some(nvml), Some((bus, device, function))) = (&self.nvml, a.pci) {
                         (stats.board_power, stats.board_power_limit) =
                             nvml.power(bus, device, function);
@@ -775,53 +928,98 @@ impl GpuTracker {
                                 )
                                 .map(Arc::new);
                         }
-                        if let Some(util) = nvml.utilization(bus, device, function) {
-                            let counted = stats.util > 0.0 || busy_luids.contains(luid_key(a.luid));
-                            a.gate.answered(util, counted, now);
-                            stats.include_usage(util, GpuUtilSource::Nvml);
-                            if !stats.lists_core() {
-                                Arc::make_mut(&mut a.info)
-                                    .engines
-                                    .push(NVIDIA_CORE.to_owned());
-                                stats.info = a.info.clone();
-                                stats.engines.push(None);
+                        if a.compute_only {
+                            if let Some(cs) = nvml.compute_sample(bus, device, function) {
+                                stats.dedicated_used = cs.memory_used;
+                                if cs.temperature.is_some() {
+                                    stats.temperature = cs.temperature;
+                                }
+                                if cs.clock_mhz.is_some() {
+                                    stats.clock_mhz = cs.clock_mhz;
+                                }
+                                if cs.max_clock_mhz.is_some() {
+                                    stats.clock_max_mhz = cs.max_clock_mhz;
+                                }
+                                if cs.memory_clock_mhz.is_some() {
+                                    stats.memory_clock_mhz = cs.memory_clock_mhz;
+                                }
+                                if let Some(gpu_u) = cs.gpu_util {
+                                    if let Some(slot) = stats.engines.get_mut(0) {
+                                        *slot = Some(slot.unwrap_or(0.0).max(gpu_u));
+                                    }
+                                    stats.include_usage(gpu_u, GpuUtilSource::Nvml);
+                                    a.driver_busy |= gpu_u > 0.0;
+                                }
+                                if let Some(mem_u) = cs.mem_util
+                                    && let Some(slot) = stats.engines.get_mut(1)
+                                {
+                                    *slot = Some(slot.unwrap_or(0.0).max(mem_u));
+                                }
+                                if let Some(enc_u) = cs.enc_util
+                                    && let Some(slot) = stats.engines.get_mut(2)
+                                {
+                                    *slot = Some(slot.unwrap_or(0.0).max(enc_u));
+                                    stats.include_usage(enc_u, GpuUtilSource::Nvml);
+                                }
+                                if let Some(dec_u) = cs.dec_util
+                                    && let Some(slot) = stats.engines.get_mut(3)
+                                {
+                                    *slot = Some(slot.unwrap_or(0.0).max(dec_u));
+                                    stats.include_usage(dec_u, GpuUtilSource::Nvml);
+                                }
                             }
-                            stats.set_core(Some(util));
-                            if util > 0.0 {
-                                let now_us = SystemTime::now()
-                                    .duration_since(UNIX_EPOCH)
-                                    .map_or(0, |t| t.as_micros() as u64);
-                                let luid = luid_key(a.luid);
-                                self.compute.extend(
-                                    nvml.compute_use((bus, device, function), now_us)
-                                        .into_iter()
-                                        .map(|(pid, util)| ComputeUse { luid, pid, util }),
-                                );
+                        } else {
+                            if let Some(util) = nvml.utilization(bus, device, function) {
+                                let counted =
+                                    stats.util > 0.0 || busy_luids.contains(luid_key(a.luid));
+                                a.gate.answered(util, counted, now);
+                                stats.include_usage(util, GpuUtilSource::Nvml);
+                                if !stats.lists_core() {
+                                    Arc::make_mut(&mut a.info)
+                                        .engines
+                                        .push(NVIDIA_CORE.to_owned());
+                                    stats.info = a.info.clone();
+                                    stats.engines.push(None);
+                                }
+                                stats.set_core(Some(util));
+                                if util > 0.0 {
+                                    let now_us = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .map_or(0, |t| t.as_micros() as u64);
+                                    let luid = luid_key(a.luid);
+                                    self.compute.extend(
+                                        nvml.compute_use((bus, device, function), now_us)
+                                            .into_iter()
+                                            .map(|(pid, util)| ComputeUse { luid, pid, util }),
+                                    );
+                                }
+                                // Compute work can be missing from the engine
+                                // counters; it is no reason to stop asking.
+                                a.driver_busy = util > 0.0;
                             }
-                            // Compute work can be missing from the engine
-                            // counters; it is no reason to stop asking.
-                            a.driver_busy = util > 0.0;
-                        }
-                        if rpm == Some(0) && a.has_fan.is_none() {
-                            a.has_fan = a
-                                .fan_count_query
-                                .query(now, || nvml.has_fan(bus, device, function));
+                            if rpm == Some(0) && a.has_fan.is_none() {
+                                a.has_fan = a
+                                    .fan_count_query
+                                    .query(now, || nvml.has_fan(bus, device, function));
+                            }
                         }
                     }
                     a.no_temperature = match stats.temperature {
                         Some(_) => 0,
                         None => a.no_temperature.saturating_add(1),
                     };
-                    if let Some(rpm) = rpm {
+                    if !a.compute_only
+                        && let Some(rpm) = rpm
+                    {
                         stats.fan_rpm = fan_rpm(rpm, &mut a.has_fan);
                     }
-                    if let Some(node) = a.node_3d
+                    if let (Some(handle), Some(node)) = (a.handle, a.node_3d)
                         && let Some(perf) = a.node_perf_query.query(now, || {
                             let mut perf = D3DKMT_NODE_PERFDATA {
                                 NodeOrdinal: node,
                                 ..Default::default()
                             };
-                            query_info(a.handle, KMTQAITYPE_NODEPERFDATA, &mut perf).then_some(perf)
+                            query_info(handle, KMTQAITYPE_NODEPERFDATA, &mut perf).then_some(perf)
                         })
                     {
                         stats.clock_mhz = mhz(perf.Frequency);
@@ -873,7 +1071,9 @@ impl GpuTracker {
 impl Drop for GpuTracker {
     fn drop(&mut self) {
         for a in &self.adapters {
-            close(a.handle, a.luid);
+            if let Some(handle) = a.handle {
+                close(handle, a.luid);
+            }
         }
     }
 }
@@ -1165,8 +1365,11 @@ fn describe(
     let (direct_x, probe) = direct_x.initialize(|| metadata.direct_x(luid));
     Some((
         Adapter {
-            handle: a.hAdapter,
+            handle: Some(a.hAdapter),
             luid,
+            id_u64: luid_key(luid),
+            compute_only: false,
+            nvml_proc_last_ts: 0,
             info: Arc::new(GpuInfo {
                 history_id: driver
                     .device
@@ -1798,5 +2001,36 @@ mod tests {
             kept.apply(&mut g);
             assert_eq!(g.engines, [Some(0.0), core]);
         }
+    }
+
+    #[test]
+    fn compute_pci_filter_and_uuid_id_survive_pcie_slot_swaps() {
+        let uuid_v100 = "GPU-37bd4f34-73ed-3cb5-fbce-4cb1f1e24e01";
+        let uuid_other = "GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+        // Layout A: WDDM card in slot 01:00.0, V100 TCC in slot 05:00.0.
+        let wddm_a = HashSet::from([(1, 0, 0)]);
+        let nvml_a = vec![(5, 0, 0), (1, 0, 0)];
+        assert_eq!(
+            GpuTracker::unclaimed_compute_pcis(&wddm_a, &nvml_a),
+            vec![(5, 0, 0)]
+        );
+
+        // Layout B: Cards physically swapped slots (WDDM in 05:00.0, V100 TCC in 01:00.0).
+        let wddm_b = HashSet::from([(5, 0, 0)]);
+        let nvml_b = vec![(1, 0, 0), (5, 0, 0)];
+        assert_eq!(
+            GpuTracker::unclaimed_compute_pcis(&wddm_b, &nvml_b),
+            vec![(1, 0, 0)]
+        );
+
+        // Regardless of PCIe slot order, synthetic ID stays bound strictly to factory UUID.
+        let id_before = crate::hardware::nvml::synthetic_id_from_uuid(uuid_v100, |_| false);
+        let id_after = crate::hardware::nvml::synthetic_id_from_uuid(uuid_v100, |_| false);
+        let id_other =
+            crate::hardware::nvml::synthetic_id_from_uuid(uuid_other, |x| x == id_before);
+        assert_eq!(id_before, id_after);
+        assert_ne!(id_before, id_other);
+        assert_ne!(id_before & (1u64 << 63), 0);
     }
 }

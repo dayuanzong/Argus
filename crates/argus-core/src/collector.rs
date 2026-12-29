@@ -18,7 +18,7 @@ use crate::diagnostics::sample_phase;
 use crate::diagnostics::startup_phase;
 #[cfg(windows)]
 use crate::gpu_process::GpuProcessTracker;
-use crate::gpu_process::{GpuAdapters, GpuEngineUsage, ProcessGpu};
+use crate::gpu_process::{GpuAdapters, GpuEngineUsage, ProcessGpu, ProcessGpuEngine};
 #[cfg(windows)]
 use crate::hardware::{BusyGpuSet, HardwareTracker};
 use crate::hardware::{Hardware, NVIDIA_CORE, NVIDIA_CORE_NODE};
@@ -106,6 +106,10 @@ pub trait HardwareSource {
     fn gpu_adapters(&self) -> GpuAdapters;
     fn gpu_needs_refresh(&self) -> bool {
         false
+    }
+    #[cfg(windows)]
+    fn nvml_process_usage(&mut self) -> Vec<(u64, Vec<crate::hardware::NvmlProcessSample>)> {
+        Vec::new()
     }
 }
 
@@ -249,6 +253,10 @@ impl HardwareSource for HardwareTracker {
 
     fn gpu_needs_refresh(&self) -> bool {
         HardwareTracker::gpu_needs_refresh(self)
+    }
+
+    fn nvml_process_usage(&mut self) -> Vec<(u64, Vec<crate::hardware::NvmlProcessSample>)> {
+        HardwareTracker::nvml_process_usage(self)
     }
 }
 
@@ -659,11 +667,76 @@ where
             .map(|(usage, _)| busy_gpu_luids(usage))
             .unwrap_or_default();
         let mut hardware = self.hardware.sample(&busy_gpus);
+        #[cfg(windows)]
+        let nvml_procs = self.hardware.nvml_process_usage();
         let mut processes = sample_phase("processes", || {
             self.processes.sample(logical_cpus, precise_idle)
         });
-        if let Some((mut usage, available)) = gpu_usage {
-            add_compute_use(&mut usage, self.hardware.gpu_compute_use());
+        #[cfg(windows)]
+        let (mut usage, mut available) = gpu_usage.unwrap_or_default();
+        #[cfg(not(windows))]
+        let (mut usage, available) = gpu_usage.unwrap_or_default();
+        #[cfg(windows)]
+        add_compute_use(&mut usage, self.hardware.gpu_compute_use());
+        #[cfg(windows)]
+        let has_nvml_usage = !nvml_procs.is_empty();
+        #[cfg(not(windows))]
+        let has_nvml_usage = false;
+        #[cfg(windows)]
+        if has_nvml_usage {
+            let processes_ref = &self.processes;
+            for (adapter_id, samples) in nvml_procs {
+                if !samples.is_empty() {
+                    available[0] = true;
+                }
+                for s in samples {
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        self.gpu_owners.entry(s.pid)
+                        && let Some((birth, held, _)) = processes_ref.instance(s.pid)
+                    {
+                        slot.insert((birth, held));
+                    }
+                    let entry = usage.entry(s.pid).or_default();
+                    if s.used_gpu_memory > 0 {
+                        entry.dedicated = Some(
+                            entry
+                                .dedicated
+                                .unwrap_or(0)
+                                .saturating_add(s.used_gpu_memory),
+                        );
+                    }
+                    for (node, name, util_opt) in [
+                        (
+                            0u32,
+                            "Compute",
+                            s.sm_util.or((s.used_gpu_memory > 0).then_some(0.0)),
+                        ),
+                        (2u32, "Video Encode", s.enc_util),
+                        (3u32, "Video Decode", s.dec_util),
+                    ] {
+                        if let Some(u) = util_opt
+                            && (u > 0.0 || (node == 0 && s.used_gpu_memory > 0))
+                        {
+                            let name_arc: Arc<str> = Arc::from(name);
+                            if u > entry.util
+                                || (entry.engine.is_none() && (u > 0.0 || s.used_gpu_memory > 0))
+                            {
+                                entry.util = u;
+                                entry.engine = Some((adapter_id, name_arc.clone()));
+                            }
+                            entry.engines.push(ProcessGpuEngine {
+                                luid: adapter_id,
+                                physical: 0,
+                                node,
+                                name: name_arc,
+                                util: u,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if !usage.is_empty() || available.iter().any(|&a| a) || has_nvml_usage {
             // A late reply from a query started before the read shows nothing
             // of who had the PIDs after it.
             let listed_after_read = self
@@ -1452,6 +1525,8 @@ mod tests {
         refreshed: Vec<HashSet<u64>>,
         adapters: GpuAdapters,
         gpu_info: Arc<crate::hardware::GpuInfo>,
+        #[cfg(windows)]
+        nvml_procs: Vec<(u64, Vec<crate::hardware::NvmlProcessSample>)>,
     }
 
     impl HardwareSource for FakeHardware {
@@ -1460,20 +1535,26 @@ mod tests {
             Hardware {
                 gpus: vec![crate::hardware::GpuStats {
                     info: self.gpu_info.clone(),
-                    engines: vec![Some(0.0)],
+                    engines: vec![Some(0.0); self.gpu_info.engines.len().max(1)],
                     ..Default::default()
                 }],
                 ..Default::default()
             }
         }
         fn gpu_node_engine(&self, luid: u64, node: u32) -> Option<usize> {
-            (luid == 42 && node == 0).then_some(0)
+            (self.gpu_info.id.parse::<u64>().ok() == Some(luid)
+                && (node as usize) < self.gpu_info.engines.len())
+            .then_some(node as usize)
         }
         fn refresh_gpus(&mut self, unknown: &HashSet<u64>) {
             self.refreshed.push(unknown.clone());
         }
         fn gpu_adapters(&self) -> GpuAdapters {
             self.adapters.clone()
+        }
+        #[cfg(windows)]
+        fn nvml_process_usage(&mut self) -> Vec<(u64, Vec<crate::hardware::NvmlProcessSample>)> {
+            self.nvml_procs.clone()
         }
     }
 
@@ -1570,6 +1651,8 @@ mod tests {
                 npus: Default::default(),
             },
             gpu_info,
+            #[cfg(windows)]
+            nvml_procs: Vec::new(),
         };
         CollectorWith::with_sources(system, processes, hardware, Some(gpu))
     }
@@ -1847,6 +1930,8 @@ mod tests {
                 engines: vec!["3D".into()],
                 ..Default::default()
             }),
+            #[cfg(windows)]
+            nvml_procs: Vec::new(),
         };
         let system = FakeSystem {
             logical: 8,
@@ -1999,6 +2084,80 @@ mod tests {
         assert_eq!(gpu_of(&snap, 300), NO_GPU);
         // The adapter still counts all the work read.
         assert_eq!(snap.hardware.gpus[0].util, 60.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nvml_compute_process_usage_attaches_memory_and_engine_without_pdh_counters() {
+        use crate::hardware::{GpuInfo, NvmlProcessSample};
+        let mut collector = fake_collector(Instant::now());
+        let compute_id: u64 = 0x8000_0000_0000_0123;
+        collector.hardware.gpu_info = Arc::new(GpuInfo {
+            id: compute_id.to_string(),
+            name: "Tesla V100-PCIE-32GB".into(),
+            engines: vec![
+                "Compute".into(),
+                "Memory Controller".into(),
+                "Video Encode".into(),
+                "Video Decode".into(),
+            ],
+            ..Default::default()
+        });
+        collector.gpu_processes = None;
+        collector.processes.rows = vec![
+            ProcessRow {
+                pid: 100,
+                create_time: ProcessBirthMs::KERNEL_BOOT,
+                name: "vram_resident.exe".into(),
+                ..Default::default()
+            },
+            ProcessRow {
+                pid: 200,
+                create_time: ProcessBirthMs::KERNEL_BOOT,
+                name: "cuda_worker.exe".into(),
+                ..Default::default()
+            },
+        ];
+        collector.processes.instances = HashMap::from([
+            (100, (ProcessBirthMs::KERNEL_BOOT, false)),
+            (200, (ProcessBirthMs::KERNEL_BOOT, false)),
+        ]);
+        collector.hardware.nvml_procs = vec![(
+            compute_id,
+            vec![
+                NvmlProcessSample {
+                    pid: 100,
+                    used_gpu_memory: 4 * (1 << 30),
+                    sm_util: None,
+                    enc_util: None,
+                    dec_util: None,
+                },
+                NvmlProcessSample {
+                    pid: 200,
+                    used_gpu_memory: 8 * (1 << 30),
+                    sm_util: Some(42.5),
+                    enc_util: Some(10.0),
+                    dec_util: None,
+                },
+            ],
+        )];
+        let snap = collector.sample();
+        let p100 = snap.processes.iter().find(|p| p.pid == 100).unwrap();
+        assert_eq!(p100.gpu_dedicated, Some(4 * (1 << 30)));
+        assert_eq!(p100.gpu, 0.0);
+        assert_eq!(p100.gpu_engine.as_deref(), Some("GPU 0 - Compute"));
+        assert!(
+            p100.gpu_engines
+                .iter()
+                .any(|e| e.name.as_ref() == "GPU 0 - Compute")
+        );
+
+        let p200 = snap.processes.iter().find(|p| p.pid == 200).unwrap();
+        assert_eq!(p200.gpu_dedicated, Some(8 * (1 << 30)));
+        assert_eq!(p200.gpu, 42.5);
+        assert_eq!(p200.gpu_engine.as_deref(), Some("GPU 0 - Compute"));
+        assert_eq!(snap.hardware.gpus[0].engines[0], 42.5);
+        assert_eq!(snap.hardware.gpus[0].engines[2], 10.0);
     }
 }
 
