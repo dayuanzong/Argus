@@ -2243,6 +2243,7 @@ impl Worker {
     /// the monitor held the pointer: a click shows or hides the window,
     /// unless it began while the monitor was being moved; the monitor being
     /// moved is let go.
+    #[cfg(test)]
     fn released(&mut self) {
         self.released_at([-1, -1]);
     }

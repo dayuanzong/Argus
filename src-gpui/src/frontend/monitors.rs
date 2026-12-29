@@ -44,7 +44,8 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
         Metric::Network => p.network,
         Metric::Battery | Metric::BatteryPower => p.battery,
-        Metric::BoardFan | Metric::Uptime | Metric::ScreenTimeout => p.muted,
+        Metric::BoardFan | Metric::Uptime => p.muted,
+        Metric::ScreenTimeout => rgb(0x0d9488).into(),
     }
 }
 

@@ -110,6 +110,7 @@ impl Colors {
             Tone::Disk => [0xf4b446, 0xc27a00],
             Tone::Network => [0x4fd18b, 0x1f9d55],
             Tone::Battery => [0xa3d65c, 0x4f8a10],
+            Tone::Custom => [0x2dd4bf, 0x0d9488],
         };
         hex(if self.light { light } else { dark })
     }

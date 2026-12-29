@@ -2010,7 +2010,8 @@ pub fn tone(metric: Metric) -> TaskbarTone {
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => TaskbarTone::Disk,
         Metric::Network => TaskbarTone::Network,
         Metric::Battery | Metric::BatteryPower => TaskbarTone::Battery,
-        Metric::BoardFan | Metric::Uptime | Metric::ScreenTimeout => TaskbarTone::Plain,
+        Metric::BoardFan | Metric::Uptime => TaskbarTone::Plain,
+        Metric::ScreenTimeout => TaskbarTone::Custom,
     }
 }
 

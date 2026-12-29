@@ -129,6 +129,7 @@ pub enum Tone {
     Disk,
     Network,
     Battery,
+    Custom,
 }
 
 impl Tone {
@@ -136,7 +137,7 @@ impl Tone {
     /// `reading_card::Device::of` has it: a battery's charge and the time
     /// since Windows started have none.
     fn carded(self) -> bool {
-        !matches!(self, Tone::Plain | Tone::Battery)
+        !matches!(self, Tone::Plain | Tone::Battery | Tone::Custom)
     }
 }
 
