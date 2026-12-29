@@ -196,7 +196,12 @@ impl log::Log for Logger {
         // daylight-saving and time-zone changes without ambiguous local times.
         let offset = UtcOffset::local_offset_at(now).unwrap_or(UtcOffset::UTC);
         let now = timestamp(now.to_offset(offset));
-        let written = writeln!(file, "{now} {} {}", record.level(), record.args());
+        let msg = format!("{}", record.args());
+        let written = writeln!(file, "{now} {} {msg}", record.level());
+        let force_sync = self.startup_trace
+            || record.level() <= log::Level::Warn
+            || msg.starts_with("memory: event ")
+            || msg.starts_with("per-process network:");
         if self.startup_trace {
             // A process flush alone leaves records in the Windows file cache.
             // Stop before the next driver call if a diagnostic record fails.
@@ -205,6 +210,8 @@ impl log::Log for Logger {
                 eprintln!("Startup diagnostic log could not be persisted");
                 std::process::exit(74);
             }
+        } else if force_sync {
+            let _ = file.sync_data();
         } else {
             let _ = file.flush();
         }

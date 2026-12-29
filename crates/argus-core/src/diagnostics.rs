@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 pub mod memory;
 mod startup;
+mod watchdog;
 pub use startup::{startup_native, startup_phase, startup_query};
+pub use watchdog::WatchdogGuard;
 
 /// Numeric failures must be recorded before they become localized UI text.
 pub fn code(value: u32) -> String {

@@ -45,6 +45,7 @@ pub fn startup_native(
     operation: u32,
     call: impl FnOnce() -> i32,
 ) -> i32 {
+    let _watchdog = super::WatchdogGuard::enter(phase, instance, operation);
     let started = begin(phase, instance, operation);
     let status = call();
     if let Some(started) = started {

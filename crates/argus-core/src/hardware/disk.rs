@@ -558,6 +558,7 @@ impl Disk {
         before_temperature: Option<&dyn Fn()>,
     ) -> worker::SampleOutput {
         let index = self.info.index;
+        let _disk_ctx = DiskContextGuard::enter(index);
         let mut fallback_result = None;
         let mut before_temperature = before_temperature;
         let result = self.sample_with_power_result(
@@ -1388,12 +1389,49 @@ fn failure(stage: &'static str, index: u32, code: u32) {
 }
 
 #[cfg(windows)]
+std::thread_local! {
+    static CURRENT_DISK_CONTEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+#[cfg(windows)]
+struct DiskContextGuard {
+    prev: u64,
+}
+
+#[cfg(windows)]
+impl DiskContextGuard {
+    fn enter(index: u32) -> Self {
+        let prev = CURRENT_DISK_CONTEXT.with(|cell| cell.replace(u64::from(index)));
+        Self { prev }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DiskContextGuard {
+    fn drop(&mut self) {
+        CURRENT_DISK_CONTEXT.with(|cell| cell.set(self.prev));
+    }
+}
+
+#[cfg(not(windows))]
+struct DiskContextGuard;
+
+#[cfg(not(windows))]
+impl DiskContextGuard {
+    fn enter(_index: u32) -> Self {
+        Self
+    }
+}
+
+#[cfg(windows)]
 fn ioctl(
     handle: HANDLE,
     code: u32,
     input: Option<&[u8]>,
     out: &mut AlignedBuf,
 ) -> Result<u32, u32> {
+    let disk_idx = CURRENT_DISK_CONTEXT.with(|cell| cell.get());
+    let _watchdog = crate::diagnostics::WatchdogGuard::enter("disk.ioctl", disk_idx, code);
     let mut returned = 0u32;
     unsafe {
         DeviceIoControl(

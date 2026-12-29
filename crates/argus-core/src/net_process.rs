@@ -623,6 +623,11 @@ impl NetworkTracker {
     }
 
     fn start_source(session_name: &str, source: Source) -> Result<Self, (Stage, u32)> {
+        let _watchdog = crate::diagnostics::WatchdogGuard::enter(
+            "etw.start_trace",
+            u64::from(source == Source::Manifest),
+            0,
+        );
         let mut props = Properties::for_source(session_name, source)?;
         let name = wide(session_name);
         let mut session = CONTROLTRACE_HANDLE::default();
@@ -792,6 +797,11 @@ impl NetworkTracker {
             return;
         }
         self.next_health = now + Duration::from_secs(30);
+        let _watchdog = crate::diagnostics::WatchdogGuard::enter(
+            "etw.control_query",
+            u64::from(self.source == Source::Manifest),
+            0,
+        );
         let mut properties = Properties::new("");
         let status = unsafe {
             ControlTraceW(
@@ -864,6 +874,7 @@ impl Drop for NetworkTracker {
 /// Stops the session by name, whoever started it (an earlier run, or this
 /// one on exit, when threads do not get to run destructors).
 pub fn stop_session(session_name: &str) {
+    let _watchdog = crate::diagnostics::WatchdogGuard::enter("etw.stop_session", 0, 0);
     let mut props = Properties::new(session_name);
     let name = wide(session_name);
     unsafe {
