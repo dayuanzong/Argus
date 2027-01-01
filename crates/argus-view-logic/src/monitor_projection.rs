@@ -1081,13 +1081,49 @@ pub fn gauges_with_disk_details(
                         };
                         (wanted, list.iter().find(|device| device.key == wanted))
                     });
+            let gpu = match &device {
+                None => hardware.and_then(main_gpu),
+                Some((_, found)) => found.and_then(|device| device.sample.as_gpu()),
+            };
+            let npu = match device {
+                None if metric == Metric::Npu => hardware.and_then(busiest_npu),
+                Some((_, Some(d))) => match d.sample {
+                    DeviceSample::Npu(n) => Some(n),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // When multiple GPUs/NPUs exist, an unpinned reading still resolves
+            // to a concrete adapter (`main_gpu` / `busiest_npu`); inherit that
+            // adapter's numbered short label (e.g. `GPU2`) so taskbar badges
+            // stay consistent with the Performance page's 0-based numbering.
+            let inferred_device = if device.is_none() {
+                match device_kind(metric) {
+                    Some("gpu") if gpus.len() > 1 => gpu.and_then(|main| {
+                        gpus.iter()
+                            .find(|d| matches!(d.sample, DeviceSample::Gpu(s) if std::ptr::eq(s, main)))
+                    }),
+                    Some("npu") if npus.len() > 1 => npu.and_then(|busiest| {
+                        npus.iter()
+                            .find(|d| matches!(d.sample, DeviceSample::Npu(s) if std::ptr::eq(s, busiest)))
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let device_name = device
                 .as_ref()
                 .map(|(wanted, found)| {
                     found.map_or_else(|| absent_name(wanted), |device| device.name.clone())
                 })
+                .or_else(|| inferred_device.map(|d| d.name.clone()))
                 .unwrap_or_default();
-            let (name, short) = match &device {
+            let (name, short) = match device
+                .as_ref()
+                .map(|(_, found)| *found)
+                .or_else(|| inferred_device.map(Some))
+            {
                 // A pair of rates goes by its marks alone.
                 None if paired(metric) => (
                     argus_core::i18n::text(&format!("components.metric.{key}.name")),
@@ -1097,7 +1133,7 @@ pub fn gauges_with_disk_details(
                     argus_core::i18n::text(&format!("components.metric.{key}.name")),
                     argus_core::i18n::text(&format!("components.metric.{key}.short")),
                 ),
-                Some((_, found)) => {
+                Some(found) => {
                     // A fan has one reading, which its name says.
                     let name = if paired(metric) || metric == Metric::BoardFan {
                         device_name.clone()
@@ -1117,18 +1153,6 @@ pub fn gauges_with_disk_details(
                     };
                     (name, short)
                 }
-            };
-            let gpu = match &device {
-                None => hardware.and_then(main_gpu),
-                Some((_, found)) => found.and_then(|device| device.sample.as_gpu()),
-            };
-            let npu = match device {
-                None if metric == Metric::Npu => hardware.and_then(busiest_npu),
-                Some((_, Some(d))) => match d.sample {
-                    DeviceSample::Npu(n) => Some(n),
-                    _ => None,
-                },
-                _ => None,
             };
             let (disk_list, nic_list): (
                 Vec<&argus_core::hardware::DiskStats>,
@@ -3334,14 +3358,15 @@ mod tests {
             usual_names(gauges, &monitor)
         };
         let power = |style, rows| named(&shown, style, rows).swap_remove(2);
-        assert_eq!(power(TaskbarStyle::Labels, 2), text("gpuPower.short"));
+        let main_short = devices(Some(&snap), "gpu")[1].short.clone();
+        assert_eq!(power(TaskbarStyle::Labels, 2), main_short);
         // In one row it stands after the GPU's share; elsewhere its colour
         // names the device.
         assert_eq!(power(TaskbarStyle::Labels, 1), text("gpuPower.tag"));
         assert_eq!(power(TaskbarStyle::Capsules, 2), text("gpuPower.tag"));
         // Graphs lays out like labels on two rows, whatever rows say.
-        assert_eq!(power(TaskbarStyle::Graphs, 2), text("gpuPower.short"));
-        assert_eq!(power(TaskbarStyle::Graphs, 1), text("gpuPower.short"));
+        assert_eq!(power(TaskbarStyle::Graphs, 2), main_short);
+        assert_eq!(power(TaskbarStyle::Graphs, 1), main_short);
         // Under the GPU's share it goes by its own name on two rows too.
         let under = gauges(Some(&snap), &plain(&[Metric::Gpu, Metric::GpuPower]), false);
         for style in [TaskbarStyle::Labels, TaskbarStyle::Graphs] {
@@ -3551,14 +3576,15 @@ mod tests {
             }
             assert_eq!(texts(&shown[2]), texts(&shown[0]));
             assert_ne!(texts(&shown[2]), texts(&shown[1]));
-            assert_eq!(
-                shown[2].short,
-                argus_core::i18n::text("components.metric.gpu.short")
-            );
+            assert_eq!(shown[2].short, format!("{prefix}{discrete_index}"));
             snapshot.hardware.gpus.reverse();
         }
         snapshot.hardware.gpus.truncate(1);
         assert_eq!(devices(Some(&snapshot), "gpu")[0].short, prefix);
+        assert_eq!(
+            gauges(Some(&snapshot), &[Reading::from(Metric::Gpu)], false)[0].short,
+            prefix
+        );
     }
 
     #[test]
