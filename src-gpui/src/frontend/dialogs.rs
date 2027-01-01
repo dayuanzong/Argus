@@ -2,6 +2,7 @@ use super::*;
 mod close_quit;
 mod core_change;
 mod core_picker;
+mod fan_curve;
 mod file_lock;
 mod frame;
 pub(in crate::frontend) mod hide_tray;
@@ -17,6 +18,7 @@ mod support_report;
 mod toasts;
 
 pub(super) use core_picker::{CoreHost, CorePicker, chip_name};
+pub(super) use fan_curve::GpuFanCurveDraft;
 pub(super) use frame::{Alt, Ask, DialogFrame, Modal, ModalKind};
 pub(in crate::frontend) use outcomes::{SHARED_HOSTS, deleted_name};
 pub(in crate::frontend::dialogs) use outcomes::{hex_code, name_of, runs_from_windows, valid_task};
@@ -420,6 +422,11 @@ impl Desktop {
                 String::new(),
                 None,
             ),
+            "gpuFanCurve" => (
+                format!("风扇曲线 · {}", text(&args, "gpuName")),
+                String::new(),
+                None,
+            ),
             "corePicker" => (
                 label("processes.cores.title"),
                 if count == 1 && !picked {
@@ -502,6 +509,7 @@ impl Desktop {
                     }
                 }
                 ModalKind::Fonts => self.init_font_dialog(&mut args, window, cx),
+                ModalKind::GpuFanCurve => self.init_gpu_fan_curve(&args),
                 ModalKind::Note => self.form(
                     "value",
                     text(&self.marks()[text(&args, "key")], "note"),

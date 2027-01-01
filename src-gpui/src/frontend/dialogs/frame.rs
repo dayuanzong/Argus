@@ -50,6 +50,7 @@ pub(in crate::frontend) enum ModalKind {
     HardwareSupport,
     CloseQuit,
     CorePicker,
+    GpuFanCurve,
 }
 
 impl ModalKind {
@@ -88,6 +89,7 @@ impl ModalKind {
             "hardwareSupport" => Some(Self::HardwareSupport),
             "closeQuit" => Some(Self::CloseQuit),
             "corePicker" => Some(Self::CorePicker),
+            "gpuFanCurve" => Some(Self::GpuFanCurve),
             _ => None,
         }
     }
@@ -127,6 +129,7 @@ impl ModalKind {
             Self::HardwareSupport => "hardwareSupport",
             Self::CloseQuit => "closeQuit",
             Self::CorePicker => "corePicker",
+            Self::GpuFanCurve => "gpuFanCurve",
         }
     }
 
@@ -1048,6 +1051,10 @@ impl Desktop {
             ModalKind::HardwareSupport => {
                 let dialog = self.surface(dialog, id, 720., 16., window, cx);
                 self.support_report_dialog(dialog, &modal, cx)
+            }
+            ModalKind::GpuFanCurve => {
+                let dialog = self.surface(dialog, id, 700., 16., window, cx);
+                self.fan_curve_dialog(dialog, &modal, window, cx)
             }
             _ => {
                 let dialog = self.surface(dialog, id, 420., 16., window, cx);

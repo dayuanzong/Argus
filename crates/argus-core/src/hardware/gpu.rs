@@ -99,6 +99,18 @@ pub struct ComputeUse {
     pub util: f32,
 }
 
+impl GpuInfo {
+    /// Stable per-adapter hardware identifier (`history_id` factory UUID when present,
+    /// otherwise falls back to adapter LUID `id`).
+    pub fn stable_id(&self) -> &str {
+        self.history_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.id)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GpuUtilSource {

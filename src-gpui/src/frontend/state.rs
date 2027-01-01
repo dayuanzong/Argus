@@ -373,6 +373,7 @@ pub(in crate::frontend) struct OverlayModalState {
     /// (`announce_ai_scope`).
     pub ai_scope_asked: bool,
     pub core_picker: Option<dialogs::CorePicker>,
+    pub gpu_fan_curve: Option<dialogs::GpuFanCurveDraft>,
     pub order_drag: RefCell<Option<flip::Drag>>,
     pub order_flips: flip::Flips,
     pub forms: HashMap<String, Entity<InputState>>,

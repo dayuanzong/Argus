@@ -197,6 +197,8 @@ pub(in crate::frontend) enum FrontendAction {
     FinishOnboarding,
     /// Completes onboarding and jumps to privilege settings.
     ConfigurePrivilege,
+    /// Triggers a short identification spin test on one motherboard fan channel.
+    TestBoardFan(u8),
     /// Refreshes SMART/NVMe details for the given disk index.
     RefreshDiskDetails(u64),
     InspectTab(argus_core::inspector::Kind),

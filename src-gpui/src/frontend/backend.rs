@@ -1773,6 +1773,17 @@ impl Desktop {
             }
             FrontendAction::FinishOnboarding => self.finish_onboarding(window, cx),
             FrontendAction::ConfigurePrivilege => self.configure_privilege(window, cx),
+            FrontendAction::TestBoardFan(channel) => {
+                if !self.options.test {
+                    self.host.app().sampler.send(
+                        crate::sampler::Control::TestBoardFan {
+                            channel,
+                            duty: argus_core::fan_curve::TEST_FAN_DUTY,
+                            duration: Duration::from_secs(argus_core::fan_curve::TEST_FAN_SECS),
+                        },
+                    );
+                }
+            }
             FrontendAction::RefreshDiskDetails(index) => {
                 self.read_disk_details(index, window, cx);
             }

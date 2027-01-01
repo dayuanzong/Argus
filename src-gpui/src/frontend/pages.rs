@@ -768,6 +768,23 @@ impl Desktop {
                 }
                 return;
             }
+            argus_core::fan_curve::GPU_FAN_CURVES_PREF => {
+                if let Ok(mut curves) =
+                    serde_json::from_value::<argus_core::fan_curve::GpuFanCurves>(value.clone())
+                {
+                    curves.sanitize();
+                    let normalized = serde_json::to_value(&curves).unwrap_or(value);
+                    self.prefs.set(key, normalized);
+                    if !self.options.test {
+                        self.host
+                            .app()
+                            .sampler
+                            .send(crate::sampler::Control::SetGpuFanCurves(curves));
+                    }
+                    cx.notify();
+                }
+                return;
+            }
             _ => {}
         }
         self.prefs.set(key, value);

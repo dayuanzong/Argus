@@ -25,6 +25,7 @@ pub mod disk_process;
 #[cfg(windows)]
 pub mod dump;
 mod error;
+pub mod fan_curve;
 pub mod filelock;
 pub mod gpu_process;
 pub mod handles;

@@ -521,6 +521,41 @@ impl Desktop {
             map[&model_name] = next.to_json();
             FrontendAction::Preference("gpuEngines".into(), map)
         };
+        let gpu_key = argus_core::fan_curve::gpu_fan_key(info);
+        let fan_curves: argus_core::fan_curve::GpuFanCurves = self
+            .prefs
+            .get(argus_core::fan_curve::GPU_FAN_CURVES_PREF, Default::default());
+        let active_fans = fan_curves
+            .profiles
+            .get(&gpu_key)
+            .filter(|p| p.enabled)
+            .map_or(0, |p| p.channels.len());
+        let fan_label = if active_fans > 0 {
+            format!("风扇曲线 · {active_fans} 路")
+        } else {
+            "风扇曲线".to_owned()
+        };
+        let fan_tone = if active_fans > 0 {
+            widgets::Tone::Accent
+        } else {
+            widgets::Tone::Plain
+        };
+        let fan_btn = self
+            .btn("gpu-fan-curve", fan_label, None, fan_tone)
+            .on_click(cx.listener({
+                let gpu_key = gpu_key.clone();
+                let gpu_name = info.name.clone();
+                move |this, _, window, cx| {
+                    this.open_dialog(
+                        "gpuFanCurve",
+                        json!({"gpuKey": gpu_key, "gpuName": gpu_name}),
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .into_any_element();
+
         let mut out = vec![head];
         if engines.len() > 1 {
             // The drop-down list opens under the button, not at the pointer.
@@ -576,7 +611,9 @@ impl Desktop {
                     .collect(),
                 cx,
             );
-            out.push(self.perf_toolbar(vec![select, layouts]));
+            out.push(self.perf_toolbar(vec![fan_btn, select, layouts]));
+        } else {
+            out.push(self.perf_toolbar(vec![fan_btn]));
         }
         out.push(
             div()

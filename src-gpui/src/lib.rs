@@ -429,6 +429,15 @@ pub fn run() -> anyhow::Result<()> {
             state
                 .sampler
                 .send(Control::SetKernelSensors(saved.kernel_sensors));
+            if let Ok(config_dir) = host.path().app_config_dir()
+                && let Ok(prefs) = argus_app::preferences::load(&config_dir.join("preferences.json"))
+                && let Some(raw) = prefs.get(argus_core::fan_curve::GPU_FAN_CURVES_PREF)
+                && let Ok(mut curves) =
+                    serde_json::from_value::<argus_core::fan_curve::GpuFanCurves>(raw.clone())
+            {
+                curves.sanitize();
+                state.sampler.send(Control::SetGpuFanCurves(curves));
+            }
         }
     }
     state.sampler.send(saved.background_intervals());
