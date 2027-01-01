@@ -96,6 +96,13 @@ pub fn execute(operation: Operation, context: &Context, client_pid: u32) -> Repl
             frame.skipped_probes = crate::sensors::guard::skipped();
             return Reply::Sensors(Box::new(frame));
         }
+        Operation::BoardFanControl { channels } => {
+            return if context.sensors.apply_board_fans(&channels) {
+                Reply::Done
+            } else {
+                Reply::Error(ActionError::Failed)
+            };
+        }
         Operation::DiskSnapshot {} => {
             return match context.disk.snapshot() {
                 Some(Ok(frame)) => Reply::Disk(Some(frame)),

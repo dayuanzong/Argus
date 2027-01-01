@@ -2,6 +2,7 @@
 //! Each controller owns its register map and its sampling state.
 mod banked;
 mod config;
+pub(crate) mod fan_control;
 mod fintek;
 mod ite;
 mod nct668x;
@@ -150,6 +151,34 @@ impl Chip {
             Monitor::Nct67xx(chip) => (chip.name, chip.read(&io).ok_or(SampleError::Read)?),
             Monitor::Winbond(chip) => (chip.name, chip.read(&io).ok_or(SampleError::Read)?),
         })
+    }
+
+    fn nuvoton_fan_channels(&self) -> usize {
+        match &self.monitor {
+            Monitor::Nct67xx(profile) => profile.fan_channels(),
+            _ => 0,
+        }
+    }
+
+    fn uses_nuvoton_latch(&self) -> bool {
+        matches!(&self.monitor, Monitor::Nct67xx(profile) if profile.uses_latch())
+    }
+
+    fn byte(&self, register: u16) -> Option<u8> {
+        let io = Ports {
+            module: &self.module,
+            base: self.base,
+        };
+        banked::byte(&io, register)
+    }
+
+    fn write_byte(&self, register: u16, value: u8) -> bool {
+        let io = Ports {
+            module: &self.module,
+            base: self.base,
+        };
+        let [bank, index] = register.to_be_bytes();
+        io.select_bank(banked::BANK, bank) && io.index(index) && io.bank(value)
     }
 }
 

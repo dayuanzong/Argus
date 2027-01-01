@@ -9,7 +9,8 @@ pub(crate) use cpu::smu_sample::{sample as sample_smu_table, with_candidates};
 
 use crate::poller::HostSnapshotPoller;
 use argus_core::hardware::{CpuSensors, SensorState};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -45,10 +46,37 @@ pub(crate) struct SensorMonitor {
         Option<std::sync::OnceLock<crate::snapshot::Reader<argus_core::hardware::MemorySensors>>>,
     reader: crate::snapshot::Reader<CpuSensors>,
     package: Option<crate::snapshot::Reader<CpuSensors>>,
+    fan_controller: Arc<Mutex<cpu::BoardFanController>>,
+    fan_watchdog_stop: Arc<AtomicBool>,
+    fan_watchdog: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl SensorMonitor {
     pub fn spawn() -> Self {
+        let fan_controller = Arc::new(Mutex::new(cpu::BoardFanController::default()));
+        let fan_watchdog_stop = Arc::new(AtomicBool::new(false));
+        let controller_ref = Arc::clone(&fan_controller);
+        let stop_ref = Arc::clone(&fan_watchdog_stop);
+        let fan_watchdog = std::thread::Builder::new()
+            .name("argus-fan-watchdog".into())
+            .spawn(move || {
+                while !stop_ref.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_secs(1));
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Ok(mut ctrl) = controller_ref.lock()
+                        && ctrl.is_expired()
+                    {
+                        argus_core::diagnostics::warn(
+                            "board fan watchdog",
+                            "control heartbeat expired; restoring BIOS control",
+                        );
+                        let _ = ctrl.restore_all();
+                    }
+                }
+            })
+            .ok();
         Self {
             memory: Some(Default::default()),
             reader: crate::snapshot::Reader::spawn(
@@ -62,6 +90,9 @@ impl SensorMonitor {
                     ..Default::default()
                 })
             }),
+            fan_controller,
+            fan_watchdog_stop,
+            fan_watchdog: Mutex::new(fan_watchdog),
         }
     }
 
@@ -71,7 +102,17 @@ impl SensorMonitor {
             memory: None,
             reader: crate::snapshot::Reader::disabled(POLICY),
             package: None,
+            fan_controller: Arc::new(Mutex::new(cpu::BoardFanController::default())),
+            fan_watchdog_stop: Arc::new(AtomicBool::new(true)),
+            fan_watchdog: Mutex::new(None),
         }
+    }
+
+    pub fn apply_board_fans(&self, channels: &[(u8, Option<f32>)]) -> bool {
+        self.fan_controller
+            .lock()
+            .map(|mut ctrl| ctrl.apply(channels))
+            .unwrap_or(false)
     }
 
     pub fn snapshot(&self) -> CpuSensors {
@@ -112,6 +153,13 @@ impl SensorMonitor {
     }
 
     pub fn shutdown(&self) {
+        self.fan_watchdog_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.fan_watchdog.lock().ok().and_then(|mut h| h.take()) {
+            let _ = handle.join();
+        }
+        if let Ok(mut ctrl) = self.fan_controller.lock() {
+            let _ = ctrl.restore_all();
+        }
         if let Some(worker) = self.memory.as_ref().and_then(|slot| slot.get()) {
             worker.stop();
         }
@@ -131,6 +179,9 @@ impl SensorMonitor {
                 move || crate::snapshot::tests::Callback(read),
             ),
             package: None,
+            fan_controller: Arc::new(Mutex::new(cpu::BoardFanController::default())),
+            fan_watchdog_stop: Arc::new(AtomicBool::new(true)),
+            fan_watchdog: Mutex::new(None),
         }
     }
 }
@@ -354,6 +405,16 @@ impl SensorClient {
             let _ = self.poller.set_cadence(None);
         }
         self.poller.clear_last();
+    }
+
+    pub fn set_board_fans(channels: Vec<(u8, Option<f32>)>) -> bool {
+        crate::service()
+            .call(
+                crate::PIPE_NAME,
+                crate::protocol::BoardFanControlOp { channels },
+                Duration::from_secs(1),
+            )
+            .is_ok_and(|opt| matches!(opt, Some(Ok(()))))
     }
 
     /// `cadence` is how often the host samples now, which the poll follows;

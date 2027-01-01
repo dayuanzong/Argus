@@ -71,6 +71,13 @@ impl Profile {
         matches!(self.layout, Layout::Bank4(_)) && self.name != "NCT5585D"
     }
 
+    pub(super) fn fan_channels(&self) -> usize {
+        match self.layout {
+            Layout::Bank4(n) => n,
+            _ => 0,
+        }
+    }
+
     fn registers(&self) -> &'static [u16] {
         match self.layout {
             Layout::Nct610x => &[0x20, 0x22, 0x24],

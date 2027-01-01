@@ -4,6 +4,7 @@
 //! LibreHardwareMonitor (SVI2 layouts). See vendor/pawnio/manifest.json.
 
 mod board;
+pub(crate) use board::fan_control::BoardFanController;
 mod counters;
 mod igpu;
 mod intel;
