@@ -69,10 +69,12 @@ impl FanCurvePoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GpuFanProfile {
-    /// Whether Argus actively controls the bound motherboard channels for this GPU.
+    /// Whether Argus actively controls the bound fans for this GPU.
     pub enabled: bool,
-    /// Bound Super I/O fan channel indices (`0..MAX_BOARD_FAN_CHANNELS`).
+    /// Bound Super I/O motherboard fan channel indices (`0..MAX_BOARD_FAN_CHANNELS`).
     pub channels: Vec<u8>,
+    /// Bound built-in GPU cooler targets keyed by each target card's stable `gpu_fan_key`.
+    pub gpu_fans: Vec<String>,
     /// Temperature source feeding the curve.
     pub temp_source: FanCurveTempSource,
     /// Sorted piecewise-linear `(temp °C, duty %)` vertices.
@@ -114,12 +116,29 @@ impl GpuFanCurves {
     }
 }
 
-/// Active manual channel spin-test request held by the sampler.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Target of a manual identification spin-test request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FanTestTarget {
+    Board(u8),
+    Gpu(String),
+}
+
+/// Active manual fan spin-test request held by the sampler.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActiveFanTest {
-    pub channel: u8,
+    pub target: FanTestTarget,
     pub duty: f32,
     pub until: Instant,
+}
+
+/// Dispatched hardware fan commands and updated claim state for one sampling tick.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FanControlCommands {
+    pub board: Vec<(u8, Option<f32>)>,
+    pub gpu: Vec<(u8, Option<f32>)>,
+    pub claimed_board: BTreeSet<u8>,
+    pub claimed_gpu: BTreeMap<String, u8>,
+    pub test_still_active: bool,
 }
 
 /// Returns the stable hardware identifier for storing a GPU's fan curve.
@@ -146,6 +165,7 @@ pub fn default_profile() -> GpuFanProfile {
     GpuFanProfile {
         enabled: false,
         channels: Vec::new(),
+        gpu_fans: Vec::new(),
         temp_source: FanCurveTempSource::Core,
         points: default_v100_points(),
     }
@@ -193,6 +213,9 @@ pub fn sanitize_profile(profile: &mut GpuFanProfile) {
     profile.channels.retain(|&ch| ch < MAX_BOARD_FAN_CHANNELS);
     profile.channels.sort_unstable();
     profile.channels.dedup();
+    profile.gpu_fans.retain(|k| !k.trim().is_empty());
+    profile.gpu_fans.sort();
+    profile.gpu_fans.dedup();
     normalize_points(&mut profile.points);
 }
 
@@ -247,27 +270,24 @@ pub fn evaluate_curve(points: &[FanCurvePoint], temp: f32) -> f32 {
     last.duty.clamp(0.0, 100.0)
 }
 
-/// Computes the exact `(channel, Option<duty>)` batch to dispatch to `argus-service`.
+/// Computes both motherboard PWM and GPU built-in cooler control batches.
 ///
-/// - When no channels are active and `previously_claimed` is empty, returns an empty `Vec`
-///   so Argus issues zero hardware writes and zero pipe traffic.
-/// - Channels shared by multiple active GPU profiles take the maximum required duty.
-/// - If a bound GPU is present in `gpus` but has no readable temperature, applies
-///   [`SENSOR_FAILSAFE_DUTY`] so the card never overheats silently.
-/// - Active spin tests override only the tested channel until `test.until`.
-/// - Channels present in `previously_claimed` that are no longer claimed emit `(ch, None)`
-///   to restore BIOS SmartFan control immediately.
-pub fn compute_board_fan_commands(
+/// - When nothing is claimed and nothing was previously claimed, both command lists are empty.
+/// - Built-in GPU coolers are resolved dynamically from `target_key -> gpu.info.pci_bus()`,
+///   never by slot index.
+pub fn compute_all_fan_commands(
     curves: &GpuFanCurves,
     gpus: &[GpuStats],
-    previously_claimed: &BTreeSet<u8>,
+    previously_claimed_board: &BTreeSet<u8>,
+    previously_claimed_gpu: &BTreeMap<String, u8>,
     test: Option<&ActiveFanTest>,
     now: Instant,
-) -> (Vec<(u8, Option<f32>)>, BTreeSet<u8>, bool) {
-    let mut desired: BTreeMap<u8, f32> = BTreeMap::new();
+) -> FanControlCommands {
+    let mut desired_board: BTreeMap<u8, f32> = BTreeMap::new();
+    let mut desired_gpu: BTreeMap<String, (u8, f32)> = BTreeMap::new();
 
     for (key, profile) in &curves.profiles {
-        if !profile.enabled || profile.channels.is_empty() {
+        if !profile.enabled || (profile.channels.is_empty() && profile.gpu_fans.is_empty()) {
             continue;
         }
         let Some(gpu) = gpus.iter().find(|g| gpu_fan_key(&g.info) == *key) else {
@@ -282,10 +302,23 @@ pub fn compute_board_fan_commands(
 
         for &ch in &profile.channels {
             if ch < MAX_BOARD_FAN_CHANNELS {
-                desired
+                desired_board
                     .entry(ch)
                     .and_modify(|prev| *prev = prev.max(duty))
                     .or_insert(duty);
+            }
+        }
+        for target_key in &profile.gpu_fans {
+            if let Some(target_gpu) = gpus.iter().find(|g| gpu_fan_key(&g.info) == *target_key)
+                && let Some(bus) = target_gpu.info.pci_bus()
+            {
+                desired_gpu
+                    .entry(target_key.clone())
+                    .and_modify(|(prev_bus, prev_duty)| {
+                        *prev_bus = bus;
+                        *prev_duty = prev_duty.max(duty);
+                    })
+                    .or_insert((bus, duty));
             }
         }
     }
@@ -293,25 +326,77 @@ pub fn compute_board_fan_commands(
     let mut test_still_active = false;
     if let Some(active) = test
         && active.until > now
-        && active.channel < MAX_BOARD_FAN_CHANNELS
     {
-        desired.insert(active.channel, active.duty.clamp(0.0, 100.0));
-        test_still_active = true;
-    }
-
-    let next_claimed: BTreeSet<u8> = desired.keys().copied().collect();
-    let mut commands = Vec::with_capacity(next_claimed.len() + previously_claimed.len());
-
-    for &ch in previously_claimed {
-        if !next_claimed.contains(&ch) {
-            commands.push((ch, None));
+        let duty = active.duty.clamp(0.0, 100.0);
+        match &active.target {
+            FanTestTarget::Board(ch) if *ch < MAX_BOARD_FAN_CHANNELS => {
+                desired_board.insert(*ch, duty);
+                test_still_active = true;
+            }
+            FanTestTarget::Gpu(target_key) => {
+                if let Some(target_gpu) = gpus.iter().find(|g| gpu_fan_key(&g.info) == *target_key)
+                    && let Some(bus) = target_gpu.info.pci_bus()
+                {
+                    desired_gpu.insert(target_key.clone(), (bus, duty));
+                    test_still_active = true;
+                }
+            }
+            _ => {}
         }
     }
-    for (ch, duty) in desired {
-        commands.push((ch, Some(duty)));
+
+    let claimed_board: BTreeSet<u8> = desired_board.keys().copied().collect();
+    let mut board = Vec::with_capacity(claimed_board.len() + previously_claimed_board.len());
+    for &ch in previously_claimed_board {
+        if !claimed_board.contains(&ch) {
+            board.push((ch, None));
+        }
+    }
+    for (ch, duty) in desired_board {
+        board.push((ch, Some(duty)));
     }
 
-    (commands, next_claimed, test_still_active)
+    let claimed_gpu: BTreeMap<String, u8> = desired_gpu
+        .iter()
+        .map(|(k, &(bus, _))| (k.clone(), bus))
+        .collect();
+    let mut gpu = Vec::with_capacity(claimed_gpu.len() + previously_claimed_gpu.len());
+    for (prev_key, &prev_bus) in previously_claimed_gpu {
+        if claimed_gpu.get(prev_key).copied() != Some(prev_bus) {
+            gpu.push((prev_bus, None));
+        }
+    }
+    for (_, (bus, duty)) in desired_gpu {
+        gpu.push((bus, Some(duty)));
+    }
+
+    FanControlCommands {
+        board,
+        gpu,
+        claimed_board,
+        claimed_gpu,
+        test_still_active,
+    }
+}
+
+/// Computes the exact `(channel, Option<duty>)` batch to dispatch to `argus-service`
+/// for motherboard PWM fans.
+pub fn compute_board_fan_commands(
+    curves: &GpuFanCurves,
+    gpus: &[GpuStats],
+    previously_claimed: &BTreeSet<u8>,
+    test: Option<&ActiveFanTest>,
+    now: Instant,
+) -> (Vec<(u8, Option<f32>)>, BTreeSet<u8>, bool) {
+    let out = compute_all_fan_commands(
+        curves,
+        gpus,
+        previously_claimed,
+        &BTreeMap::new(),
+        test,
+        now,
+    );
+    (out.board, out.claimed_board, out.test_still_active)
 }
 
 #[cfg(test)]
@@ -388,6 +473,7 @@ mod tests {
             GpuFanProfile {
                 enabled: true,
                 channels: vec![0, 2],
+                gpu_fans: Vec::new(),
                 temp_source: FanCurveTempSource::CoreOrMemory,
                 points: default_v100_points(),
             },
@@ -397,6 +483,7 @@ mod tests {
             GpuFanProfile {
                 enabled: true,
                 channels: vec![0],
+                gpu_fans: Vec::new(),
                 temp_source: FanCurveTempSource::Core,
                 points: default_v100_points(),
             },
@@ -429,7 +516,7 @@ mod tests {
     fn test_override_and_release_behavior() {
         let now = Instant::now();
         let test = ActiveFanTest {
-            channel: 3,
+            target: FanTestTarget::Board(3),
             duty: 60.0,
             until: now + Duration::from_secs(3),
         };
@@ -454,5 +541,46 @@ mod tests {
         assert!(!active_after);
         assert!(claimed_after.is_empty());
         assert_eq!(cmds_after, vec![(3, None)]);
+    }
+
+    #[test]
+    fn gpu_builtin_fan_commands_follow_live_pci_bus() {
+        let now = Instant::now();
+        let mut gpu = sample_gpu("0x1", Some("nvml-rtx2080ti"), Some(65.0), None);
+        Arc::make_mut(&mut gpu.info).pci_bus = Some(1);
+
+        let mut curves = GpuFanCurves::default();
+        curves.set_profile(
+            "nvml-rtx2080ti".into(),
+            GpuFanProfile {
+                enabled: true,
+                channels: Vec::new(),
+                gpu_fans: vec!["nvml-rtx2080ti".into()],
+                temp_source: FanCurveTempSource::Core,
+                points: default_v100_points(),
+            },
+        );
+
+        let res = compute_all_fan_commands(
+            &curves,
+            &[gpu],
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            None,
+            now,
+        );
+        assert_eq!(res.gpu, vec![(1, Some(55.0))]);
+        assert_eq!(res.claimed_gpu.get("nvml-rtx2080ti"), Some(&1));
+
+        let released = compute_all_fan_commands(
+            &GpuFanCurves::default(),
+            &[],
+            &BTreeSet::new(),
+            &res.claimed_gpu,
+            None,
+            now,
+        );
+        assert_eq!(released.gpu, vec![(1, None)]);
+        assert!(released.claimed_gpu.is_empty());
     }
 }

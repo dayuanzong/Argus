@@ -529,7 +529,7 @@ impl Desktop {
             .profiles
             .get(&gpu_key)
             .filter(|p| p.enabled)
-            .map_or(0, |p| p.channels.len());
+            .map_or(0, |p| p.channels.len() + p.gpu_fans.len());
         let fan_label = if active_fans > 0 {
             format!("风扇曲线 · {active_fans} 路")
         } else {

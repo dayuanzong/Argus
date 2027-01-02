@@ -82,6 +82,8 @@ pub struct GpuInfo {
     pub driver_version: Option<String>,
     pub driver_date: Option<String>,
     pub direct_x: Option<DirectXInfo>,
+    #[serde(skip)]
+    pub(crate) pci_bus: Option<u8>,
 }
 
 /// The last engine of an NVIDIA adapter: the driver's own core utilization,
@@ -108,6 +110,11 @@ impl GpuInfo {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.id)
+    }
+
+    /// Live PCI bus number of this adapter, if known.
+    pub fn pci_bus(&self) -> Option<u8> {
+        self.pci_bus
     }
 }
 
@@ -703,6 +710,7 @@ impl GpuTracker {
                     driver_version: meta.driver_version,
                     driver_date: None,
                     direct_x: None,
+                    pci_bus: u8::try_from(pci.0).ok(),
                 }),
                 direct_x: DirectXProbe::Done,
                 memory: GpuMemoryLayout::Discrete,
@@ -1399,6 +1407,7 @@ fn describe(
                 driver_version: driver.version,
                 driver_date: driver.date,
                 direct_x,
+                pci_bus: pci.and_then(|(bus, _, _)| u8::try_from(bus).ok()),
             }),
             direct_x: probe,
             memory,
@@ -1941,6 +1950,7 @@ mod tests {
                 driver_version: None,
                 driver_date: None,
                 direct_x: None,
+                pci_bus: None,
             }),
             util: 1.0,
             util_source: GpuUtilSource::Windows,

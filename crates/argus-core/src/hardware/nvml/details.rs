@@ -10,6 +10,7 @@ use windows::{Win32::Foundation::HMODULE, core::s};
 
 type Mask = unsafe extern "C" fn(Device, *mut u64) -> Return;
 type Pcie = unsafe extern "C" fn(Device, u32, *mut u32) -> Return;
+type FanSpeedV2 = unsafe extern "C" fn(Device, u32, *mut u32) -> Return;
 type Fields = unsafe extern "C" fn(Device, i32, *mut Field) -> Return;
 type MarginQuery = unsafe extern "C" fn(Device, *mut Margin) -> Return;
 
@@ -78,6 +79,8 @@ pub(super) struct Queries {
     width: Option<Query>,
     replays: Option<Query>,
     pcie: Option<Pcie>,
+    fan_count: Option<Query>,
+    fan_speed: Option<FanSpeedV2>,
 }
 impl Queries {
     pub(super) unsafe fn load(module: HMODULE) -> Self {
@@ -91,6 +94,8 @@ impl Queries {
                 width: export(module, s!("nvmlDeviceGetCurrPcieLinkWidth")),
                 replays: export(module, s!("nvmlDeviceGetPcieReplayCounter")),
                 pcie: export(module, s!("nvmlDeviceGetPcieThroughput")),
+                fan_count: export(module, s!("nvmlDeviceGetNumFans")),
+                fan_speed: export(module, s!("nvmlDeviceGetFanSpeed_v2")),
             }
         }
     }
@@ -131,6 +136,15 @@ impl Nvml {
             lanes: query(q.width).filter(|v| matches!(v, 1 | 2 | 4 | 8 | 12 | 16 | 32)),
             replays: query(q.replays),
             policy: mask.map(GpuPolicy::Nvml),
+            fan_percent: query(q.fan_count)
+                .filter(|&count| count > 0)
+                .and_then(|_| {
+                    let call = q.fan_speed?;
+                    let mut pct = 0u32;
+                    ok(unsafe { call(device, 0, &mut pct) })
+                        .then_some(pct as f32)
+                        .filter(|v| (0.0..=100.0).contains(v))
+                }),
             thermal_margin_c: q.margin.and_then(|f| {
                 let mut margin = Margin {
                     version: MARGIN_V1,

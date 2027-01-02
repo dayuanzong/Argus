@@ -183,14 +183,14 @@ impl Desktop {
                 thermal.push(reading(key, v, 1, "°C"))
             }
         }
-        if let Some(rpm) = gpu.fan_rpm.filter(|_| d.fan_percent.is_some()) {
+        if let Some(rpm) = gpu.fan_rpm {
             thermal.push(reading("fan", rpm as f32, 0, "RPM"))
         }
         if let Some(pct) = d.fan_percent {
             thermal.push(reading("fanRatio", pct, 0, "%"))
         }
         if !thermal.is_empty() {
-            let title = if d.fan_percent.is_some() {
+            let title = if gpu.fan_rpm.is_some() || d.fan_percent.is_some() {
                 "performance.gpu.thermal"
             } else {
                 "common.resource.temperature"

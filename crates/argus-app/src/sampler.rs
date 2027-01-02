@@ -152,6 +152,11 @@ pub enum Control {
         duty: f32,
         duration: Duration,
     },
+    TestGpuFan {
+        gpu_key: String,
+        duty: f32,
+        duration: Duration,
+    },
     /// Which process rows carry the counters only optional columns and the
     /// details pane show. With `fill`, rows that join are sampled at once
     /// rather than after an interval.
@@ -531,7 +536,7 @@ impl Sampler {
                 let mut power = PowerTracker::default();
                 let mut kernel_sensors = false;
                 let mut fan_curves = argus_core::fan_curve::GpuFanCurves::default();
-                let mut claimed_board_fans = ClaimedBoardFans::default();
+                let mut claimed_fans = ClaimedFans::default();
                 let mut active_fan_test: Option<argus_core::fan_curve::ActiveFanTest> = None;
                 let mut extra_counters = argus_core::ExtraCounters::Off;
                 let mut subscriber: Option<Channel<Snapshot>> = None;
@@ -565,7 +570,7 @@ impl Sampler {
                             kernel_sensors = enabled;
                             if !enabled {
                                 sensors.disable();
-                                release_claimed_fans(&mut claimed_board_fans.0, &mut active_fan_test);
+                                release_claimed_fans(&mut claimed_fans, &mut active_fan_test);
                             }
                             true
                         }
@@ -580,7 +585,19 @@ impl Sampler {
                             duration,
                         }) => {
                             active_fan_test = Some(argus_core::fan_curve::ActiveFanTest {
-                                channel,
+                                target: argus_core::fan_curve::FanTestTarget::Board(channel),
+                                duty,
+                                until: Instant::now() + duration,
+                            });
+                            true
+                        }
+                        Ok(Control::TestGpuFan {
+                            gpu_key,
+                            duty,
+                            duration,
+                        }) => {
+                            active_fan_test = Some(argus_core::fan_curve::ActiveFanTest {
+                                target: argus_core::fan_curve::FanTestTarget::Gpu(gpu_key),
                                 duty,
                                 until: Instant::now() + duration,
                             });
@@ -738,11 +755,11 @@ impl Sampler {
                         sync_gpu_fan_curves(
                             &fan_curves,
                             &snapshot.hardware.gpus,
-                            &mut claimed_board_fans.0,
+                            &mut claimed_fans,
                             &mut active_fan_test,
                         );
                     } else {
-                        release_claimed_fans(&mut claimed_board_fans.0, &mut active_fan_test);
+                        release_claimed_fans(&mut claimed_fans, &mut active_fan_test);
                     }
                     network.enrich(snapshot, stale_after);
                     if network.take_startup_failure() {
@@ -912,76 +929,89 @@ impl StorageController {
 }
 
 #[derive(Default)]
-struct ClaimedBoardFans(std::collections::BTreeSet<u8>);
+struct ClaimedFans {
+    board: std::collections::BTreeSet<u8>,
+    gpu: std::collections::BTreeMap<String, u8>,
+}
 
-impl Drop for ClaimedBoardFans {
+impl Drop for ClaimedFans {
     fn drop(&mut self) {
         let mut no_test = None;
-        release_claimed_fans(&mut self.0, &mut no_test);
+        release_claimed_fans(self, &mut no_test);
     }
 }
 
-fn dispatch_gpu_fan_commands<F>(
+fn dispatch_fan_commands<FB, FG>(
     curves: &argus_core::fan_curve::GpuFanCurves,
     gpus: &[argus_core::hardware::GpuStats],
-    claimed: &mut std::collections::BTreeSet<u8>,
+    claimed: &mut ClaimedFans,
     active_test: &mut Option<argus_core::fan_curve::ActiveFanTest>,
     now: Instant,
-    send: F,
+    send_board: FB,
+    send_gpu: FG,
 ) where
-    F: FnOnce(Vec<(u8, Option<f32>)>) -> bool,
+    FB: FnOnce(Vec<(u8, Option<f32>)>) -> bool,
+    FG: FnOnce(Vec<(u8, Option<f32>)>) -> bool,
 {
-    let (commands, next_claimed, test_still_active) =
-        argus_core::fan_curve::compute_board_fan_commands(
-            curves,
-            gpus,
-            claimed,
-            active_test.as_ref(),
-            now,
-        );
-    if !test_still_active {
+    let out = argus_core::fan_curve::compute_all_fan_commands(
+        curves,
+        gpus,
+        &claimed.board,
+        &claimed.gpu,
+        active_test.as_ref(),
+        now,
+    );
+    if !out.test_still_active {
         *active_test = None;
     }
-    if commands.is_empty() {
-        return;
+    if !out.board.is_empty() && send_board(out.board) {
+        claimed.board = out.claimed_board;
     }
-    if send(commands) {
-        *claimed = next_claimed;
+    if !out.gpu.is_empty() && send_gpu(out.gpu) {
+        claimed.gpu = out.claimed_gpu;
     }
 }
 
-fn release_claimed_fans_with<F>(
-    claimed: &mut std::collections::BTreeSet<u8>,
+fn release_claimed_fans_with<FB, FG>(
+    claimed: &mut ClaimedFans,
     active_test: &mut Option<argus_core::fan_curve::ActiveFanTest>,
-    send: F,
+    send_board: FB,
+    send_gpu: FG,
 ) where
-    F: FnOnce(Vec<(u8, Option<f32>)>) -> bool,
+    FB: FnOnce(Vec<(u8, Option<f32>)>) -> bool,
+    FG: FnOnce(Vec<(u8, Option<f32>)>) -> bool,
 {
     *active_test = None;
-    if claimed.is_empty() {
-        return;
+    if !claimed.board.is_empty() {
+        let commands: Vec<(u8, Option<f32>)> = claimed.board.iter().map(|&ch| (ch, None)).collect();
+        if send_board(commands) {
+            claimed.board.clear();
+        }
     }
-    let commands: Vec<(u8, Option<f32>)> = claimed.iter().map(|&ch| (ch, None)).collect();
-    if send(commands) {
-        claimed.clear();
+    if !claimed.gpu.is_empty() {
+        let commands: Vec<(u8, Option<f32>)> = claimed.gpu.values().map(|&bus| (bus, None)).collect();
+        if send_gpu(commands) {
+            claimed.gpu.clear();
+        }
     }
 }
 
 fn sync_gpu_fan_curves(
     curves: &argus_core::fan_curve::GpuFanCurves,
     gpus: &[argus_core::hardware::GpuStats],
-    claimed: &mut std::collections::BTreeSet<u8>,
+    claimed: &mut ClaimedFans,
     active_test: &mut Option<argus_core::fan_curve::ActiveFanTest>,
 ) {
     #[cfg(windows)]
     {
-        dispatch_gpu_fan_commands(
+        dispatch_fan_commands(
             curves,
             gpus,
             claimed,
             active_test,
             Instant::now(),
             SensorClient::set_board_fans,
+            SensorClient::set_gpu_fans,
         );
     }
     #[cfg(not(windows))]
@@ -991,7 +1021,7 @@ fn sync_gpu_fan_curves(
 }
 
 fn release_claimed_fans(
-    claimed: &mut std::collections::BTreeSet<u8>,
+    claimed: &mut ClaimedFans,
     active_test: &mut Option<argus_core::fan_curve::ActiveFanTest>,
 ) {
     #[cfg(windows)]
@@ -1000,6 +1030,7 @@ fn release_claimed_fans(
             claimed,
             active_test,
             SensorClient::set_board_fans,
+            SensorClient::set_gpu_fans,
         );
     }
     #[cfg(not(windows))]
@@ -1024,6 +1055,7 @@ mod tests {
             GpuFanProfile {
                 enabled: true,
                 channels: vec![0],
+                gpu_fans: Vec::new(),
                 points: vec![FanCurvePoint::new(30.0, 20.0), FanCurvePoint::new(80.0, 90.0)],
                 ..Default::default()
             },
@@ -1038,10 +1070,10 @@ mod tests {
         }];
 
         let sent = Arc::new(Mutex::new(Vec::new()));
-        let mut claimed = std::collections::BTreeSet::new();
+        let mut claimed = ClaimedFans::default();
         let mut test = None;
 
-        dispatch_gpu_fan_commands(
+        dispatch_fan_commands(
             &GpuFanCurves::default(),
             &gpus,
             &mut claimed,
@@ -1051,21 +1083,35 @@ mod tests {
                 sent.lock().unwrap().push(cmds);
                 true
             },
+            |_| true,
         );
         assert!(sent.lock().unwrap().is_empty());
 
-        dispatch_gpu_fan_commands(&curves, &gpus, &mut claimed, &mut test, Instant::now(), |cmds| {
-            sent.lock().unwrap().push(cmds);
-            true
-        });
-        assert_eq!(claimed, std::collections::BTreeSet::from([0]));
+        dispatch_fan_commands(
+            &curves,
+            &gpus,
+            &mut claimed,
+            &mut test,
+            Instant::now(),
+            |cmds| {
+                sent.lock().unwrap().push(cmds);
+                true
+            },
+            |_| true,
+        );
+        assert_eq!(claimed.board, std::collections::BTreeSet::from([0]));
         assert_eq!(sent.lock().unwrap().last().unwrap(), &vec![(0, Some(55.0))]);
 
-        release_claimed_fans_with(&mut claimed, &mut test, |cmds| {
-            sent.lock().unwrap().push(cmds);
-            true
-        });
-        assert!(claimed.is_empty());
+        release_claimed_fans_with(
+            &mut claimed,
+            &mut test,
+            |cmds| {
+                sent.lock().unwrap().push(cmds);
+                true
+            },
+            |_| true,
+        );
+        assert!(claimed.board.is_empty());
         assert_eq!(sent.lock().unwrap().last().unwrap(), &vec![(0, None)]);
     }
 

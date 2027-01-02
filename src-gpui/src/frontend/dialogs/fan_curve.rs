@@ -14,11 +14,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use widgets::{ButtonExt, Tone};
 
-const PLOT_HEIGHT: f32 = 210.;
-const PLOT_PAD_LEFT: f32 = 42.;
+const PLOT_HEIGHT: f32 = 230.;
+const PLOT_PAD_LEFT: f32 = 46.;
 const PLOT_PAD_RIGHT: f32 = 16.;
-const PLOT_PAD_TOP: f32 = 14.;
-const PLOT_PAD_BOTTOM: f32 = 26.;
+const PLOT_PAD_TOP: f32 = 16.;
+const PLOT_PAD_BOTTOM: f32 = 28.;
 const MAX_CURVE_POINTS: usize = 8;
 
 /// Draft editing state for the open GPU fan curve modal.
@@ -30,7 +30,8 @@ pub(in crate::frontend) struct GpuFanCurveDraft {
     pub selected_point: usize,
     pub dragging_point: Option<usize>,
     pub chart_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub last_test_at: Option<(u8, Instant)>,
+    pub last_test_board_at: Option<(u8, Instant)>,
+    pub last_test_gpu_at: Option<(String, Instant)>,
 }
 
 impl GpuFanCurveDraft {
@@ -83,7 +84,8 @@ impl Desktop {
             selected_point: 0,
             dragging_point: None,
             chart_bounds: Rc::new(Cell::new(None)),
-            last_test_at: None,
+            last_test_board_at: None,
+            last_test_gpu_at: None,
         });
     }
 
@@ -151,8 +153,9 @@ impl Desktop {
             }
         }
 
-        // Identify channels actively claimed by other GPUs so shared routing is clear.
+        // Identify channels and GPU coolers actively claimed by other GPUs.
         let mut other_owners: HashMap<u8, String> = HashMap::new();
+        let mut other_gpu_owners: HashMap<String, String> = HashMap::new();
         for (other_key, other_profile) in &curves.profiles {
             if other_key == &draft.gpu_key || !other_profile.enabled {
                 continue;
@@ -168,6 +171,9 @@ impl Desktop {
                 .unwrap_or_else(|| other_key.clone());
             for &ch in &other_profile.channels {
                 other_owners.entry(ch).or_insert(owner_name.clone());
+            }
+            for gk in &other_profile.gpu_fans {
+                other_gpu_owners.entry(gk.clone()).or_insert(owner_name.clone());
             }
         }
 
@@ -334,7 +340,7 @@ impl Desktop {
                 _ => "停转 / 未接".to_owned(),
             };
             let is_testing = draft
-                .last_test_at
+                .last_test_board_at
                 .is_some_and(|(tch, at)| tch == ch && now.saturating_duration_since(at) < test_ttl);
             let shared_note = other_owners.get(&ch).cloned();
             let display_idx = ch + 1;
@@ -458,7 +464,7 @@ impl Desktop {
                             .inert_dimmed(!kernel_ready)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(d) = &mut this.overlay.gpu_fan_curve {
-                                    d.last_test_at = Some((ch, Instant::now()));
+                                    d.last_test_board_at = Some((ch, Instant::now()));
                                 }
                                 this.act(FrontendAction::TestBoardFan(ch), window, cx);
                                 cx.notify();
@@ -467,6 +473,194 @@ impl Desktop {
                 );
             channel_rows.push(row);
         }
+
+        // Enumerate GPUs that expose built-in GPU cooler fans (e.g. RTX 2080 Ti).
+        let mut builtin_gpu_list: Vec<_> = snapshot
+            .map(|s| {
+                s.hardware
+                    .gpus
+                    .iter()
+                    .filter(|g| {
+                        g.fan_rpm.is_some()
+                            || g.details.as_deref().and_then(|d| d.fan_percent).is_some()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        builtin_gpu_list.sort_by_key(|g| gpu_fan_key(&g.info) != draft.gpu_key);
+        let current_has_builtin = builtin_gpu_list
+            .iter()
+            .any(|g| gpu_fan_key(&g.info) == draft.gpu_key);
+
+        let mut gpu_fan_rows = Vec::new();
+        for (idx, g) in builtin_gpu_list.iter().enumerate() {
+            let target_key = gpu_fan_key(&g.info);
+            let is_self = target_key == draft.gpu_key;
+            let bound = draft.profile.gpu_fans.iter().any(|k| k == &target_key);
+            let pct_opt = g.details.as_deref().and_then(|d| d.fan_percent);
+            let speed_text = match (g.fan_rpm, pct_opt) {
+                (Some(rpm), Some(pct)) => format!("{rpm} RPM · {pct:.0}%"),
+                (Some(rpm), None) => format!("{rpm} RPM"),
+                (None, Some(pct)) => format!("{pct:.0}%"),
+                (None, None) => "停转".to_owned(),
+            };
+            let is_testing = draft.last_test_gpu_at.as_ref().is_some_and(|(tk, at)| {
+                tk == &target_key && now.saturating_duration_since(*at) < test_ttl
+            });
+            let shared_note = other_gpu_owners.get(&target_key).cloned();
+            let check_dot = div()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if bound { p.accent } else { p.stroke_strong })
+                .bg(if bound { p.accent } else { p.control_face })
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme::font(11.))
+                .text_color(p.on_accent)
+                .when(bound, |d| d.child("✓"));
+
+            let toggle_key = target_key.clone();
+            let test_key = target_key.clone();
+            let row = div()
+                .id(SharedString::from(format!("fan-gpu-row-{idx}")))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if bound { p.accent.opacity(0.6) } else { p.stroke })
+                .bg(if bound {
+                    p.accent.opacity(0.08)
+                } else {
+                    p.layer
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("fan-gpu-pick-{idx}")))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(d) = &mut this.overlay.gpu_fan_curve {
+                                if let Some(pos) =
+                                    d.profile.gpu_fans.iter().position(|k| k == &toggle_key)
+                                {
+                                    d.profile.gpu_fans.remove(pos);
+                                } else {
+                                    d.profile.gpu_fans.push(toggle_key.clone());
+                                    d.profile.gpu_fans.sort();
+                                }
+                                cx.notify();
+                            }
+                        }))
+                        .child(check_dot)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_color(p.ink)
+                                                .truncate()
+                                                .child(format!("{} 自带风扇", g.info.name)),
+                                        )
+                                        .when(is_self, |d| {
+                                            d.child(
+                                                div()
+                                                    .px(px(6.))
+                                                    .py(px(1.))
+                                                    .rounded(px(4.))
+                                                    .bg(p.accent.opacity(0.16))
+                                                    .text_size(theme::font(10.5))
+                                                    .text_color(p.accent)
+                                                    .child("当前显卡"),
+                                            )
+                                        }),
+                                )
+                                .when_some(shared_note, |d, owner| {
+                                    d.child(
+                                        div()
+                                            .text_size(theme::font(11.))
+                                            .text_color(p.temperature)
+                                            .truncate()
+                                            .child(format!("同时绑定 {owner}（取更高转速）")),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .text_size(theme::font(12.))
+                                .text_color(p.ink)
+                                .child(speed_text),
+                        )
+                        .child(
+                            self.btn_small(
+                                format!("fan-gpu-test-{idx}"),
+                                if is_testing { "试转中..." } else { "试转 60%" },
+                                None,
+                                if is_testing { Tone::Accent } else { Tone::Plain },
+                            )
+                            .inert_dimmed(!kernel_ready || g.info.pci_bus().is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(d) = &mut this.overlay.gpu_fan_curve {
+                                    d.last_test_gpu_at = Some((test_key.clone(), Instant::now()));
+                                }
+                                this.act(FrontendAction::TestGpuFan(test_key.clone()), window, cx);
+                                cx.notify();
+                            })),
+                        ),
+                );
+            gpu_fan_rows.push(row);
+        }
+
+        let gpu_fans_section = (!gpu_fan_rows.is_empty()).then(|| {
+            let subtitle = if current_has_builtin {
+                "NVAPI 原生控速 · 关闭或退出 6 秒后自动回归显卡智能风控"
+            } else {
+                "当前显卡为被动散热无自带风扇，以下列出本机已识别显卡的自带风扇"
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(div().text_color(p.ink).child("显卡自带风扇"))
+                        .child(
+                            div()
+                                .text_size(theme::font(11.5))
+                                .text_color(p.muted)
+                                .child(subtitle),
+                        ),
+                )
+                .children(gpu_fan_rows)
+        });
 
         let channels_grid = div()
             .flex()
@@ -497,7 +691,9 @@ impl Desktop {
                     .children(channel_rows),
             );
 
-        let conflict_note = (draft.profile.enabled && !draft.profile.channels.is_empty()).then(|| {
+        let conflict_note = (draft.profile.enabled
+            && (!draft.profile.channels.is_empty() || !draft.profile.gpu_fans.is_empty()))
+        .then(|| {
             div()
                 .px(px(10.))
                 .py(px(6.))
@@ -505,7 +701,7 @@ impl Desktop {
                 .bg(p.layer_strong)
                 .text_size(theme::font(11.5))
                 .text_color(p.muted)
-                .child("防冲突提醒：接管生效后请确保外部 test-fan 未同时启用相同风扇通道（如 nct:0），避免双软件反复抢写 PWM 寄存器。")
+                .child("防冲突提醒：接管生效后请确保外部 test-fan 未同时启用相同通道（如 nct:0 或 gpu:0），避免双软件反复抢写风扇。")
         });
 
         let chart_section = self.fan_curve_chart(&draft, driving_temp, cx);
@@ -622,6 +818,7 @@ impl Desktop {
             .child(header)
             .children(kernel_warning)
             .child(takeover_card)
+            .children(gpu_fans_section)
             .child(channels_grid)
             .children(conflict_note)
             .child(chart_section)
@@ -880,7 +1077,7 @@ impl Desktop {
             .border_1()
             .border_color(p.stroke)
             .cursor_pointer()
-            .child(chart_canvas)
+            .child(chart_canvas.size_full())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {

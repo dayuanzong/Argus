@@ -199,6 +199,8 @@ pub(in crate::frontend) enum FrontendAction {
     ConfigurePrivilege,
     /// Triggers a short identification spin test on one motherboard fan channel.
     TestBoardFan(u8),
+    /// Triggers a short identification spin test on one GPU's built-in cooler.
+    TestGpuFan(String),
     /// Refreshes SMART/NVMe details for the given disk index.
     RefreshDiskDetails(u64),
     InspectTab(argus_core::inspector::Kind),
