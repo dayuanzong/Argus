@@ -1773,26 +1773,34 @@ impl Desktop {
             }
             FrontendAction::FinishOnboarding => self.finish_onboarding(window, cx),
             FrontendAction::ConfigurePrivilege => self.configure_privilege(window, cx),
-            FrontendAction::TestBoardFan(channel) => {
+            FrontendAction::TestBoardFan { channel, duty } => {
                 if !self.options.test {
                     self.host.app().sampler.send(
                         crate::sampler::Control::TestBoardFan {
                             channel,
-                            duty: argus_core::fan_curve::TEST_FAN_DUTY,
-                            duration: Duration::from_secs(argus_core::fan_curve::TEST_FAN_SECS),
+                            duty,
+                            duration: Duration::from_secs(argus_core::fan_curve::TEST_IDENTIFY_SECS),
                         },
                     );
                 }
             }
-            FrontendAction::TestGpuFan(gpu_key) => {
+            FrontendAction::TestGpuFan { gpu_key, duty } => {
                 if !self.options.test {
                     self.host.app().sampler.send(
                         crate::sampler::Control::TestGpuFan {
                             gpu_key,
-                            duty: argus_core::fan_curve::TEST_FAN_DUTY,
-                            duration: Duration::from_secs(argus_core::fan_curve::TEST_FAN_SECS),
+                            duty,
+                            duration: Duration::from_secs(argus_core::fan_curve::TEST_IDENTIFY_SECS),
                         },
                     );
+                }
+            }
+            FrontendAction::ClearFanTest => {
+                if !self.options.test {
+                    self.host
+                        .app()
+                        .sampler
+                        .send(crate::sampler::Control::ClearFanTest);
                 }
             }
             FrontendAction::RefreshDiskDetails(index) => {

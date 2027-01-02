@@ -157,6 +157,7 @@ pub enum Control {
         duty: f32,
         duration: Duration,
     },
+    ClearFanTest,
     /// Which process rows carry the counters only optional columns and the
     /// details pane show. With `fill`, rows that join are sampled at once
     /// rather than after an interval.
@@ -601,6 +602,10 @@ impl Sampler {
                                 duty,
                                 until: Instant::now() + duration,
                             });
+                            true
+                        }
+                        Ok(Control::ClearFanTest) => {
+                            active_fan_test = None;
                             true
                         }
                         Ok(Control::SetProcessUserNames(enabled)) => {

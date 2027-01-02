@@ -21,6 +21,8 @@ pub const SENSOR_FAILSAFE_DUTY: f32 = 75.0;
 /// Default manual identification spin-test duty (%) and duration (seconds).
 pub const TEST_FAN_DUTY: f32 = 60.0;
 pub const TEST_FAN_SECS: u64 = 3;
+/// Timeout (seconds) for manual 0% stop / 100% full-speed identification tests.
+pub const TEST_IDENTIFY_SECS: u64 = 15;
 
 /// Which temperature reading drives a GPU's fan curve.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -345,10 +345,14 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.overlay.modal.as_ref().map(|m| m.id) else {
+        let Some(modal) = self.overlay.modal.as_ref() else {
             self.nav.focus.focus(window, cx);
             return;
         };
+        let id = modal.id;
+        if modal.kind == ModalKind::GpuFanCurve {
+            self.act(FrontendAction::ClearFanTest, window, cx);
+        }
         if self.overlay.dialog_leaving.is_some() {
             return;
         }
@@ -1053,7 +1057,7 @@ impl Desktop {
                 self.support_report_dialog(dialog, &modal, cx)
             }
             ModalKind::GpuFanCurve => {
-                let dialog = self.surface(dialog, id, 700., 16., window, cx);
+                let dialog = self.surface(dialog, id, 760., 16., window, cx);
                 self.fan_curve_dialog(dialog, &modal, window, cx)
             }
             _ => {

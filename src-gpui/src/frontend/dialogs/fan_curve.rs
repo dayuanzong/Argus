@@ -3,8 +3,8 @@
 use super::super::*;
 use super::Modal;
 use argus_core::fan_curve::{
-    CURVE_MAX_TEMP, CURVE_MIN_TEMP, FanCurvePoint, FanCurveTempSource, GPU_FAN_CURVES_PREF,
-    GpuFanCurves, GpuFanProfile, MAX_BOARD_FAN_CHANNELS, TEST_FAN_DUTY, TEST_FAN_SECS,
+    CURVE_MAX_TEMP, CURVE_MIN_TEMP, FanCurvePoint, FanCurveTempSource, FanTestTarget,
+    GPU_FAN_CURVES_PREF, GpuFanCurves, GpuFanProfile, MAX_BOARD_FAN_CHANNELS, TEST_IDENTIFY_SECS,
     default_v100_points, evaluate_curve, gpu_effective_temp, gpu_fan_key, normalize_points,
 };
 use gpui_kit::component::dialog::Dialog;
@@ -21,6 +21,13 @@ const PLOT_PAD_TOP: f32 = 16.;
 const PLOT_PAD_BOTTOM: f32 = 28.;
 const MAX_CURVE_POINTS: usize = 8;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::frontend) struct ActiveTestBadge {
+    pub target: FanTestTarget,
+    pub duty: f32,
+    pub at: Instant,
+}
+
 /// Draft editing state for the open GPU fan curve modal.
 #[derive(Clone, Debug)]
 pub(in crate::frontend) struct GpuFanCurveDraft {
@@ -30,8 +37,7 @@ pub(in crate::frontend) struct GpuFanCurveDraft {
     pub selected_point: usize,
     pub dragging_point: Option<usize>,
     pub chart_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub last_test_board_at: Option<(u8, Instant)>,
-    pub last_test_gpu_at: Option<(String, Instant)>,
+    pub active_test: Option<ActiveTestBadge>,
 }
 
 impl GpuFanCurveDraft {
@@ -84,8 +90,7 @@ impl Desktop {
             selected_point: 0,
             dragging_point: None,
             chart_bounds: Rc::new(Cell::new(None)),
-            last_test_board_at: None,
-            last_test_gpu_at: None,
+            active_test: None,
         });
     }
 
@@ -329,8 +334,12 @@ impl Desktop {
             );
 
         let now = Instant::now();
-        let test_ttl = Duration::from_secs(TEST_FAN_SECS);
+        let test_ttl = Duration::from_secs(TEST_IDENTIFY_SECS);
         let board_label = board_sensor_name.unwrap_or("NCT6798D");
+        let active_test = draft
+            .active_test
+            .as_ref()
+            .filter(|t| now.saturating_duration_since(t.at) < test_ttl);
 
         let mut channel_rows = Vec::new();
         for ch in 0..MAX_BOARD_FAN_CHANNELS {
@@ -339,9 +348,9 @@ impl Desktop {
                 Some(&rpm) if rpm > 0. => format!("{rpm:.0} RPM"),
                 _ => "停转 / 未接".to_owned(),
             };
-            let is_testing = draft
-                .last_test_board_at
-                .is_some_and(|(tch, at)| tch == ch && now.saturating_duration_since(at) < test_ttl);
+            let active_duty = active_test.and_then(|t| {
+                (t.target == FanTestTarget::Board(ch)).then_some(t.duty)
+            });
             let shared_note = other_owners.get(&ch).cloned();
             let display_idx = ch + 1;
 
@@ -410,6 +419,7 @@ impl Desktop {
                                         .child(
                                             div()
                                                 .text_color(p.ink)
+                                                .truncate()
                                                 .child(format!("{board_label} #{display_idx}")),
                                         )
                                         .child(
@@ -434,7 +444,7 @@ impl Desktop {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(6.))
                         .flex_shrink_0()
                         .child(
                             div()
@@ -446,30 +456,20 @@ impl Desktop {
                                 })
                                 .child(rpm_text),
                         )
-                        .child(
-                            self.btn_small(
-                                format!("fan-ch-test-{ch}"),
-                                if is_testing {
-                                    "试转中..."
-                                } else {
-                                    "试转 60%"
-                                },
-                                None,
-                                if is_testing {
-                                    Tone::Accent
-                                } else {
-                                    Tone::Plain
-                                },
-                            )
-                            .inert_dimmed(!kernel_ready)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(d) = &mut this.overlay.gpu_fan_curve {
-                                    d.last_test_board_at = Some((ch, Instant::now()));
-                                }
-                                this.act(FrontendAction::TestBoardFan(ch), window, cx);
-                                cx.notify();
-                            })),
-                        ),
+                        .child(self.identify_test_buttons(
+                            &format!("fan-ch-{ch}"),
+                            active_duty,
+                            !kernel_ready,
+                            move |this, duty, window, cx| {
+                                this.toggle_identify_test(
+                                    FanTestTarget::Board(ch),
+                                    duty,
+                                    window,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        )),
                 );
             channel_rows.push(row);
         }
@@ -504,8 +504,9 @@ impl Desktop {
                 (None, Some(pct)) => format!("{pct:.0}%"),
                 (None, None) => "停转".to_owned(),
             };
-            let is_testing = draft.last_test_gpu_at.as_ref().is_some_and(|(tk, at)| {
-                tk == &target_key && now.saturating_duration_since(*at) < test_ttl
+            let active_duty = active_test.and_then(|t| match &t.target {
+                FanTestTarget::Gpu(gk) if gk == &target_key => Some(t.duty),
+                _ => None,
             });
             let shared_note = other_gpu_owners.get(&target_key).cloned();
             let check_dot = div()
@@ -607,7 +608,7 @@ impl Desktop {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(6.))
                         .flex_shrink_0()
                         .child(
                             div()
@@ -615,22 +616,20 @@ impl Desktop {
                                 .text_color(p.ink)
                                 .child(speed_text),
                         )
-                        .child(
-                            self.btn_small(
-                                format!("fan-gpu-test-{idx}"),
-                                if is_testing { "试转中..." } else { "试转 60%" },
-                                None,
-                                if is_testing { Tone::Accent } else { Tone::Plain },
-                            )
-                            .inert_dimmed(!kernel_ready || g.info.pci_bus().is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(d) = &mut this.overlay.gpu_fan_curve {
-                                    d.last_test_gpu_at = Some((test_key.clone(), Instant::now()));
-                                }
-                                this.act(FrontendAction::TestGpuFan(test_key.clone()), window, cx);
-                                cx.notify();
-                            })),
-                        ),
+                        .child(self.identify_test_buttons(
+                            &format!("fan-gpu-{idx}"),
+                            active_duty,
+                            !kernel_ready || g.info.pci_bus().is_none(),
+                            move |this, duty, window, cx| {
+                                this.toggle_identify_test(
+                                    FanTestTarget::Gpu(test_key.clone()),
+                                    duty,
+                                    window,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        )),
                 );
             gpu_fan_rows.push(row);
         }
@@ -674,13 +673,13 @@ impl Desktop {
                     .child(
                         div()
                             .text_color(p.ink)
-                            .child("绑定主板风扇通道（支持多选 · 可先试转 3 秒确认扇叶）"),
+                            .child("绑定主板风扇通道（支持多选 · 点「停转 / 100%」核对实物扇叶）"),
                     )
                     .child(
                         div()
                             .text_size(theme::font(11.5))
                             .text_color(p.muted)
-                            .child(format!("试转固定 {}% · {} 秒自动还原", TEST_FAN_DUTY as u32, TEST_FAN_SECS)),
+                            .child(format!("再点一次 / 关窗 / {TEST_IDENTIFY_SECS} 秒自动还原")),
                     ),
             )
             .child(
@@ -856,6 +855,87 @@ impl Desktop {
         dialog
             .child(self.dialog_body(id).child(body))
             .footer(self.measure(id, 1).child(footer))
+    }
+
+    fn toggle_identify_test(
+        &mut self,
+        target: FanTestTarget,
+        duty: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(TEST_IDENTIFY_SECS);
+        let already_same = self.overlay.gpu_fan_curve.as_ref().is_some_and(|d| {
+            d.active_test.as_ref().is_some_and(|t| {
+                t.target == target
+                    && (t.duty - duty).abs() < 0.5
+                    && now.saturating_duration_since(t.at) < ttl
+            })
+        });
+        if already_same {
+            if let Some(d) = &mut self.overlay.gpu_fan_curve {
+                d.active_test = None;
+            }
+            self.act(FrontendAction::ClearFanTest, window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(d) = &mut self.overlay.gpu_fan_curve {
+            d.active_test = Some(ActiveTestBadge {
+                target: target.clone(),
+                duty,
+                at: now,
+            });
+        }
+        match target {
+            FanTestTarget::Board(channel) => {
+                self.act(FrontendAction::TestBoardFan { channel, duty }, window, cx);
+            }
+            FanTestTarget::Gpu(gpu_key) => {
+                self.act(FrontendAction::TestGpuFan { gpu_key, duty }, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn identify_test_buttons(
+        &self,
+        id_prefix: &str,
+        active_duty: Option<f32>,
+        disabled: bool,
+        on_toggle: impl Fn(&mut Desktop, f32, &mut Window, &mut Context<Desktop>) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let is_stopping = active_duty.is_some_and(|d| d <= 0.5);
+        let is_maxing = active_duty.is_some_and(|d| d >= 99.5);
+        let on_stop = on_toggle.clone();
+        let on_max = on_toggle;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                self.btn_small(
+                    format!("{id_prefix}-stop"),
+                    if is_stopping { "停转中" } else { "停转" },
+                    None,
+                    if is_stopping { Tone::Danger } else { Tone::Plain },
+                )
+                .inert_dimmed(disabled)
+                .on_click(cx.listener(move |this, _, window, cx| on_stop(this, 0.0, window, cx))),
+            )
+            .child(
+                self.btn_small(
+                    format!("{id_prefix}-max"),
+                    if is_maxing { "满速中" } else { "100%" },
+                    None,
+                    if is_maxing { Tone::Accent } else { Tone::Plain },
+                )
+                .inert_dimmed(disabled)
+                .on_click(cx.listener(move |this, _, window, cx| on_max(this, 100.0, window, cx))),
+            )
+            .into_any_element()
     }
 
     fn nudge_point_btn(

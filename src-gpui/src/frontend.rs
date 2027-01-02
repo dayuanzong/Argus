@@ -197,10 +197,12 @@ pub(in crate::frontend) enum FrontendAction {
     FinishOnboarding,
     /// Completes onboarding and jumps to privilege settings.
     ConfigurePrivilege,
-    /// Triggers a short identification spin test on one motherboard fan channel.
-    TestBoardFan(u8),
-    /// Triggers a short identification spin test on one GPU's built-in cooler.
-    TestGpuFan(String),
+    /// Triggers a temporary identification duty (0% stop or 100% full) on one motherboard fan channel.
+    TestBoardFan { channel: u8, duty: f32 },
+    /// Triggers a temporary identification duty (0% stop or 100% full) on one GPU's built-in cooler.
+    TestGpuFan { gpu_key: String, duty: f32 },
+    /// Immediately stops any active fan identification test and restores normal control.
+    ClearFanTest,
     /// Refreshes SMART/NVMe details for the given disk index.
     RefreshDiskDetails(u64),
     InspectTab(argus_core::inspector::Kind),
