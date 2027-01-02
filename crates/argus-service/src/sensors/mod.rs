@@ -2,6 +2,7 @@
 //! IPC accepts only a snapshot request, never an address, module, or write.
 
 mod cpu;
+mod gpu_fan;
 pub(crate) mod guard;
 mod memory;
 
@@ -47,6 +48,7 @@ pub(crate) struct SensorMonitor {
     reader: crate::snapshot::Reader<CpuSensors>,
     package: Option<crate::snapshot::Reader<CpuSensors>>,
     fan_controller: Arc<Mutex<cpu::BoardFanController>>,
+    gpu_fan_controller: Arc<Mutex<gpu_fan::GpuFanController>>,
     fan_watchdog_stop: Arc<AtomicBool>,
     fan_watchdog: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -54,8 +56,10 @@ pub(crate) struct SensorMonitor {
 impl SensorMonitor {
     pub fn spawn() -> Self {
         let fan_controller = Arc::new(Mutex::new(cpu::BoardFanController::default()));
+        let gpu_fan_controller = Arc::new(Mutex::new(gpu_fan::GpuFanController::default()));
         let fan_watchdog_stop = Arc::new(AtomicBool::new(false));
         let controller_ref = Arc::clone(&fan_controller);
+        let gpu_controller_ref = Arc::clone(&gpu_fan_controller);
         let stop_ref = Arc::clone(&fan_watchdog_stop);
         let fan_watchdog = std::thread::Builder::new()
             .name("argus-fan-watchdog".into())
@@ -71,6 +75,15 @@ impl SensorMonitor {
                         argus_core::diagnostics::warn(
                             "board fan watchdog",
                             "control heartbeat expired; restoring BIOS control",
+                        );
+                        let _ = ctrl.restore_all();
+                    }
+                    if let Ok(mut ctrl) = gpu_controller_ref.lock()
+                        && ctrl.is_expired()
+                    {
+                        argus_core::diagnostics::warn(
+                            "gpu fan watchdog",
+                            "control heartbeat expired; restoring GPU auto fan control",
                         );
                         let _ = ctrl.restore_all();
                     }
@@ -91,6 +104,7 @@ impl SensorMonitor {
                 })
             }),
             fan_controller,
+            gpu_fan_controller,
             fan_watchdog_stop,
             fan_watchdog: Mutex::new(fan_watchdog),
         }
@@ -103,6 +117,7 @@ impl SensorMonitor {
             reader: crate::snapshot::Reader::disabled(POLICY),
             package: None,
             fan_controller: Arc::new(Mutex::new(cpu::BoardFanController::default())),
+            gpu_fan_controller: Arc::new(Mutex::new(gpu_fan::GpuFanController::default())),
             fan_watchdog_stop: Arc::new(AtomicBool::new(true)),
             fan_watchdog: Mutex::new(None),
         }
@@ -112,6 +127,13 @@ impl SensorMonitor {
         self.fan_controller
             .lock()
             .map(|mut ctrl| ctrl.apply(channels))
+            .unwrap_or(false)
+    }
+
+    pub fn apply_gpu_fans(&self, targets: &[(u8, Option<f32>)]) -> bool {
+        self.gpu_fan_controller
+            .lock()
+            .map(|mut ctrl| ctrl.apply(targets))
             .unwrap_or(false)
     }
 
@@ -160,6 +182,9 @@ impl SensorMonitor {
         if let Ok(mut ctrl) = self.fan_controller.lock() {
             let _ = ctrl.restore_all();
         }
+        if let Ok(mut ctrl) = self.gpu_fan_controller.lock() {
+            let _ = ctrl.restore_all();
+        }
         if let Some(worker) = self.memory.as_ref().and_then(|slot| slot.get()) {
             worker.stop();
         }
@@ -180,6 +205,7 @@ impl SensorMonitor {
             ),
             package: None,
             fan_controller: Arc::new(Mutex::new(cpu::BoardFanController::default())),
+            gpu_fan_controller: Arc::new(Mutex::new(gpu_fan::GpuFanController::default())),
             fan_watchdog_stop: Arc::new(AtomicBool::new(true)),
             fan_watchdog: Mutex::new(None),
         }
@@ -412,6 +438,16 @@ impl SensorClient {
             .call(
                 crate::PIPE_NAME,
                 crate::protocol::BoardFanControlOp { channels },
+                Duration::from_secs(1),
+            )
+            .is_ok_and(|opt| matches!(opt, Some(Ok(()))))
+    }
+
+    pub fn set_gpu_fans(targets: Vec<(u8, Option<f32>)>) -> bool {
+        crate::service()
+            .call(
+                crate::PIPE_NAME,
+                crate::protocol::GpuFanControlOp { targets },
                 Duration::from_secs(1),
             )
             .is_ok_and(|opt| matches!(opt, Some(Ok(()))))

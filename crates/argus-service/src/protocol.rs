@@ -27,6 +27,9 @@ pub enum Operation {
     BoardFanControl {
         channels: Vec<(u8, Option<f32>)>,
     },
+    GpuFanControl {
+        targets: Vec<(u8, Option<f32>)>,
+    },
     MemorySnapshot {},
     /// Frames of the AMD power table, only where its layout is not known.
     SmuTableSample {},
@@ -238,6 +241,25 @@ impl RpcOperation for BoardFanControlOp {
     }
 }
 
+pub(crate) struct GpuFanControlOp {
+    pub targets: Vec<(u8, Option<f32>)>,
+}
+impl RpcOperation for GpuFanControlOp {
+    type Output = Result<(), ActionError>;
+    fn into_operation(self) -> Operation {
+        Operation::GpuFanControl {
+            targets: self.targets,
+        }
+    }
+    fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
+        match reply {
+            Reply::Done => Ok(Ok(())),
+            Reply::Error(e) => Ok(Err(e)),
+            _ => Err(crate::util::INCOMPATIBLE),
+        }
+    }
+}
+
 pub(crate) struct ProcessUsersOp(pub Vec<users::Key>);
 impl RpcOperation for ProcessUsersOp {
     type Output = Vec<users::Entry>;
@@ -402,6 +424,15 @@ impl Operation {
                 if channels.len() > 16
                     || channels.iter().any(|&(ch, duty)| {
                         ch >= 7 || duty.is_some_and(|d| !d.is_finite() || !(0.0..=100.0).contains(&d))
+                    })
+                {
+                    return Err(ActionError::Refused);
+                }
+            }
+            Self::GpuFanControl { targets } => {
+                if targets.len() > 16
+                    || targets.iter().any(|&(_, duty)| {
+                        duty.is_some_and(|d| !d.is_finite() || !(0.0..=100.0).contains(&d))
                     })
                 {
                     return Err(ActionError::Refused);
@@ -921,6 +952,7 @@ mod fuzz {
             json!({"op": "closeConnection", "local_address": "192.0.2.1", "local_port": 1,
                 "remote_address": "198.51.100.2", "remote_port": 443}),
             json!({"op": "boardFanControl", "channels": [[0, 55.0], [3, null]]}),
+            json!({"op": "gpuFanControl", "targets": [[1, 60.0], [1, null]]}),
         ];
         let mut seeds: Vec<Value> = operations
             .iter()

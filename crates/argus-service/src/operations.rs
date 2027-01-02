@@ -103,6 +103,13 @@ pub fn execute(operation: Operation, context: &Context, client_pid: u32) -> Repl
                 Reply::Error(ActionError::Failed)
             };
         }
+        Operation::GpuFanControl { targets } => {
+            return if context.sensors.apply_gpu_fans(&targets) {
+                Reply::Done
+            } else {
+                Reply::Error(ActionError::Failed)
+            };
+        }
         Operation::DiskSnapshot {} => {
             return match context.disk.snapshot() {
                 Some(Ok(frame)) => Reply::Disk(Some(frame)),
