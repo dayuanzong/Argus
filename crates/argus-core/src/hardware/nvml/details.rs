@@ -350,8 +350,8 @@ mod tests {
                 ..Default::default()
             },
             compute: Default::default(),
+            tcc: Default::default(),
             devices: vec![(1, 0, 0, std::ptr::null_mut())],
-            compute: Default::default(),
             gpu_lost: Default::default(),
         };
         let mut reader = Throughput::default();

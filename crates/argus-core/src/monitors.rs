@@ -387,6 +387,7 @@ impl Reading {
             Metric::BoardFan => return "fan".into(),
             Metric::Battery | Metric::BatteryPower => "battery",
             Metric::Uptime => "uptime",
+            Metric::ScreenTimeout => "screenTimeout",
         };
         match &self.device {
             Some(device) => format!("{kind}@{device}"),

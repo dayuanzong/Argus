@@ -216,7 +216,7 @@ fn with_unlocked_nuvoton<T>(chip: &Chip, f: impl FnOnce(ChipFanIo<'_>) -> T) -> 
         result
     };
     if chip.uses_nuvoton_latch() {
-        config::with_monitor_access(&chip.module, chip.port, || Ok(run())).ok()?
+        config::with_monitor_access(&chip.module, chip.port, run).ok()
     } else {
         run()
     }

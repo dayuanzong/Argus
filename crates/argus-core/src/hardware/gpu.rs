@@ -730,6 +730,7 @@ impl GpuTracker {
                 clock_max_mhz: meta.max_clock_mhz,
                 driver_busy: false,
                 failed_samples: 0,
+                no_temperature: 0,
                 has_fan: Some(false),
                 fan_count_query: Retry::default(),
             });

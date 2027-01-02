@@ -220,7 +220,8 @@ fn used_for(reading: &Reading) -> Use {
         | Metric::Disk
         | Metric::Network
         | Metric::Battery
-        | Metric::Uptime => Use::Other(reading.device_key()),
+        | Metric::Uptime
+        | Metric::ScreenTimeout => Use::Other(reading.device_key()),
     }
 }
 

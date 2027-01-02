@@ -2156,8 +2156,8 @@ mod tests {
         assert_eq!(p200.gpu_dedicated, Some(8 * (1 << 30)));
         assert_eq!(p200.gpu, 42.5);
         assert_eq!(p200.gpu_engine.as_deref(), Some("GPU 0 - Compute"));
-        assert_eq!(snap.hardware.gpus[0].engines[0], 42.5);
-        assert_eq!(snap.hardware.gpus[0].engines[2], 10.0);
+        assert_eq!(snap.hardware.gpus[0].engines[0], Some(42.5));
+        assert_eq!(snap.hardware.gpus[0].engines[2], Some(10.0));
     }
 }
 
